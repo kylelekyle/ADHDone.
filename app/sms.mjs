@@ -15,6 +15,12 @@ export function smsConfigured(env = process.env) {
     topic!==env.DAYMARK_PASSWORD && new Set(topic).size>=8;
 }
 
+export async function testNotification(env=process.env, fetchImpl=fetch) {
+  if (!smsConfigured(env)) throw new RangeError('Set up ntfy before sending a test.');
+  if (await submit(env,fetchImpl) !== 'sent') throw new RangeError('ntfy did not confirm the test. Check the NAS connection and try again.');
+  return {ok:true};
+}
+
 async function submit(env, fetchImpl) {
   try {
     const response = await fetchImpl('https://ntfy.sh/'+env.NTFY_TOPIC, {

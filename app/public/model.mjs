@@ -1,5 +1,8 @@
 import { addDays, calculateShift, suggestedBreak, wallTime, dateInZone, timeInZone } from './pay.mjs';
 import { changeBill, billsBetween } from './bills.mjs';
+import { changeFinance, expenseCategories } from './budget.mjs';
+import { changeFocus } from './focus.mjs';
+import { repeatDate, saveRepeating, snoozeUntil } from './repeats.mjs';
 import { holidayPay, holidayRates } from './holiday.mjs';
 import { normaliseCode, niCategories, estimatePay, periodFor as taxPeriodFor, payPeriodForMonth } from './tax.mjs';
 
@@ -8,6 +11,7 @@ export const defaults = {
   taxCode: '1257L', ni: 'A', rateCents: 0, breakMinutes: 30, breakAfterMinutes: 300, configured: false,
   cycleDays: 21, monthStart: 1, cutoffDay: 25, payDay: 28, autoHoliday: true, holidayCents: null, sspCents: null,
   averageCents: null, qualifyingDays: 5, offDates: [],
+  contractMinutes: null, commuteMinutes: 30, leaveStart: '2026-01-01', leaveDays: null,
 };
 export const cycles = {monthly: 'Monthly', payday: 'Custom monthly dates', weekly: 'Weekly', fortnightly: 'Fortnightly', fourweekly: 'Every four weeks', custom: 'Every N days'};
 export const groups = ['Personal', 'Work', 'Bills', 'Health', 'Home'];
@@ -46,6 +50,22 @@ const workPresets = [
 ];
 const actionPresets = {holiday:'Holiday', ssp:'SSP', off:'Off', clear:'Clear'};
 const customKey = /^custom-[a-zA-Z0-9_-]+$/;
+const shiftAlarmOptions = [-1, 0, 15, 30, 60, 120, 'commute'];
+
+function shiftPremium(source, previous) {
+  const percent = num(source.ratePercent === undefined ? previous?.ratePercent ?? 100 : source.ratePercent,
+    100, 400, 'pay multiplier');
+  const after = num(source.premiumAfter === undefined ? previous?.premiumAfter ?? 0 : source.premiumAfter,
+    0, 1500, 'paid minutes before overtime');
+  return percent > 100 ? {ratePercent:percent, premiumAfter:after} : {};
+}
+
+function annualLeave(value) {
+  if (value === null) return null;
+  check(typeof value === 'number' && value >= 0 && value <= 366 &&
+    Math.round(value*100)/100 === value, 'Enter the holiday allowance in days with up to two decimals.');
+  return value;
+}
 
 // Older profiles store only times and rates under the three original work
 // keys. Overlay those values so updating a planner needs no data migration.
@@ -104,8 +124,13 @@ function changePreset(settings, data, makeId) {
     if (!legacy) saved.colour = oneOf(data.colour === undefined ? existing?.colour ?? 'early' : data.colour,
       ['early','late','night','holiday','ssp']);
     if (rateCents !== null) num(rateCents,0,10000000,'hourly rate');
+    if (data.alertMinutes !== undefined) saved.alertMinutes = oneOf(data.alertMinutes, shiftAlarmOptions);
+    if (data.sms !== undefined) saved.sms = oneOf(data.sms,[true,false]) && (saved.alertMinutes ?? -1) !== -1;
+    const premium = shiftPremium(data, saved);
+    delete saved.ratePercent;
+    delete saved.premiumAfter;
     calculateShift({date:'2026-01-05',start,end,rateCents:0,breakMinutes:0},settings);
-    Object.assign(saved, {start,end,rateCents});
+    Object.assign(saved, {start,end,rateCents,...premium});
   } else if (key === 'holiday' || key === 'ssp') {
     if (key === 'holiday') {
       if (data.autoHoliday !== undefined) next.autoHoliday = oneOf(data.autoHoliday,[true,false]);
@@ -245,9 +270,15 @@ export function monthPay(state, date, offset=0) {
 
 function shiftReminders(state, items, starts, data, makeId, now) {
   const old = state.reminders.find(r => r.shiftId === items[0].id);
-  const leadMinutes = data.alertMinutes === undefined
-    ? old?.leadMinutes ?? -1
-    : oneOf(data.alertMinutes, [-1, 0, 15, 30, 60, 120]);
+  const mode = data.alertMinutes === undefined
+    ? old?.commute ? 'commute' : old?.leadMinutes ?? -1
+    : oneOf(data.alertMinutes, shiftAlarmOptions);
+  const commute = mode === 'commute';
+  const unchangedStart = old?.commute && old.dueMs + old.leadMinutes * 60_000 === starts.get(items[0].id);
+  const keepPrevious = unchangedStart && (old.dueMs <= now || old.done || ['sent','sending'].includes(old.smsStatus));
+  const leadMinutes = commute
+    ? keepPrevious ? old.leadMinutes : state.settings.commuteMinutes ?? defaults.commuteMinutes
+    : mode;
   if (leadMinutes === -1) {
     return old ? state.reminders.filter(r => r !== old) : state.reminders;
   }
@@ -261,9 +292,10 @@ function shiftReminders(state, items, starts, data, makeId, now) {
       check(dueMs > now, 'Choose a future shift reminder or turn the reminder off.');
       check(!sms || state.push, 'Connect your phone first, or turn off the phone alert.');
     }
-    const suffix = ' at ' + shift.start;
-    const title = shift.title.slice(0, 80 - suffix.length).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + suffix;
+    const suffix = (commute ? ' · starts ' : ' at ') + shift.start;
+    const title = ((commute ? 'Leave for ' : '') + shift.title).slice(0, 80 - suffix.length).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + suffix;
     return {
+      ...(commute ? {commute:1} : {}),
       id:old?.id ?? makeId(), title, note:old?.note ?? '', series:'', category:'Work', shiftId:shift.id, leadMinutes,
       dueMs, done:old?.dueMs === dueMs ? old.done : 0, sms,
       smsStatus:unchanged ? old.smsStatus : sms ? 'pending' : 'off',
@@ -323,12 +355,16 @@ function saveWeek(state, data, makeId, now) {
 }
 
 export function changeState(state, command, makeId, now = Date.now()) {
-  const next = applyChange(state, command, makeId, now);
+  const repeat=command.type==='save' && command.collection==='reminders' && command.data?.forever===true;
+  let next = applyChange(state, repeat?{...command,data:{...command.data,copies:1}}:command, makeId, now);
+  if (repeat) next=saveRepeating(state,next,command,makeId,now);
   return repriceHolidays(next, now);
 }
 
 function applyChange(state, command, makeId, now) {
   const {type, collection, data:d, id} = command;
+  if (type==='focus') return changeFocus(state,command,makeId,now);
+  if (type==='finance') return changeFinance(state,command,makeId,now);
   // The server stores a single undo in the profile. An intervening planner
   // edit can remove a linked shift or change its alarm, so discard it first.
   const undo = state.settings.lastSnooze;
@@ -362,22 +398,32 @@ function applyChange(state, command, makeId, now) {
       holidayCents:optMoney('holidayCents','holiday pay'), sspCents:optMoney('sspCents','SSP'),
       averageCents:optMoney('averageCents','average weekly earnings'),
       qualifyingDays:num(d.qualifyingDays??settings.qualifyingDays,1,7,'qualifying days'),
+      contractMinutes:d.contractMinutes === null ? null :
+        d.contractMinutes === undefined ? settings.contractMinutes : num(d.contractMinutes,0,10080,'weekly hours'),
+      commuteMinutes:num(d.commuteMinutes ?? settings.commuteMinutes ?? defaults.commuteMinutes,0,1440,'commute time'),
+      leaveStart:day(d.leaveStart ?? settings.leaveStart ?? defaults.leaveStart),
+      leaveDays:d.leaveDays === undefined ? settings.leaveDays : annualLeave(d.leaveDays),
       offDates:settings.offDates??[],
       ...(settings.presets ? {presets:settings.presets} : {}),
+      ...(settings.finance ? {finance:settings.finance} : {}),
+      ...(settings.focus ? {focus:settings.focus} : {}),
+      ...(settings.reminderPlans ? {reminderPlans:settings.reminderPlans} : {}),
     };
-    if (next.zone !== settings.zone) {
+    if (next.zone !== settings.zone || next.commuteMinutes !== settings.commuteMinutes) {
       const starts = new Map(state.shifts.map(s => [s.id, calculateShift(s, next).startMs]));
       // Only linked alarms follow the rota. Never resend an already delivered alert.
       const reminders = state.reminders.map(r => {
         if (!starts.has(r.shiftId)) return r;
-        const dueMs = starts.get(r.shiftId) - r.leadMinutes * 60_000;
+        const leadMinutes = r.commute && r.dueMs > now && !r.done && !['sent','sending'].includes(r.smsStatus)
+          ? next.commuteMinutes : r.leadMinutes;
+        const dueMs = starts.get(r.shiftId) - leadMinutes * 60_000;
         if (dueMs === r.dueMs) return r;
         // The worker can only acknowledge a delivery at its original dueMs.
         // An in-flight request may have arrived, so don't queue it again.
         let smsStatus = r.smsStatus;
         if (smsStatus === 'sending') smsStatus = 'failed';
         if (smsStatus === 'pending' && (r.dueMs <= now || dueMs <= now)) smsStatus = 'missed';
-        return {...r, dueMs, smsStatus};
+        return {...r, dueMs, smsStatus, leadMinutes};
       });
       return {...state, settings:next, reminders};
     }
@@ -392,7 +438,10 @@ function applyChange(state, command, makeId, now) {
   if (type === 'delete') {
     const kept = rows.filter(row => row.id !== id &&
       !(command.future === true && existing.series && row.series === existing.series &&
-        (collection==='reminders' ? row.dueMs >= existing.dueMs : row.date >= existing.date)));
+        (collection==='reminders' ? (existing.occurrence && row.occurrence ? row.occurrence>=existing.occurrence : row.dueMs >= existing.dueMs) : row.date >= existing.date)));
+    if (collection==='reminders' && command.future===true && existing.series && settings.reminderPlans?.some(p=>p.id===existing.series)) {
+      return {...state,reminders:kept,settings:{...settings,reminderPlans:settings.reminderPlans.filter(p=>p.id!==existing.series)}};
+    }
     if (collection !== 'shifts') return {...state, [collection]:kept};
     const remaining = new Set(kept.map(s => s.id));
     return {...state, shifts:kept, reminders:state.reminders.filter(r => !r.shiftId || remaining.has(r.shiftId))};
@@ -401,7 +450,7 @@ function applyChange(state, command, makeId, now) {
     return replace({...existing,done:existing.done ? 0 : 1});
   }
   if (type === 'snooze' && collection === 'reminders') {
-    const dueMs = Math.max(existing.dueMs, Math.ceil(now / 60000) * 60000) + 10 * 60000;
+    const dueMs = snoozeUntil(state,existing,command.choice,now);
     const {shiftId, leadMinutes, done, smsStatus} = existing;
     const lastSnooze = {id, shiftId, leadMinutes, done, smsStatus, dueMs:existing.dueMs, until:dueMs};
     const next = replace({...existing, done:0, dueMs, shiftId:null, leadMinutes:null, smsStatus:existing.sms ? 'pending' : 'off'});
@@ -419,10 +468,10 @@ function applyChange(state, command, makeId, now) {
   check(type === 'save', 'Unknown action.');
   const title = str(d.title);
   const copies = existing ? 1 : num(d.copies ?? 1,1,52,'number of entries');
-  const every = copies > 1 ? oneOf(d.every, [1, 7, 14, 28]) : 1;
+  const every = copies > 1 ? oneOf(d.every, collection==='reminders'?[1,7,14,28,'monthly']:[1,7,14,28]) : 1;
   const series = existing ? existing.series : copies > 1 ? makeId() : '';
   const items = Array.from({length:copies}, (_, i) => {
-    const date = day(addDays(day(d.date), i * every));
+    const date = day(repeatDate(day(d.date), every, i));
     const base = {id:existing?.id ?? makeId(), title, series};
     if (collection === 'shifts') {
       const kind=oneOf(d.kind??'work',['work','holiday','ssp']);
@@ -437,12 +486,14 @@ function applyChange(state, command, makeId, now) {
           start:null,end:null,rateCents:0,breakMinutes:0,autoBreak:0};
       }
       const shift = {...base, kind, date, start:d.start, end:d.end,leaveCents:null,autoHoliday:0,
+        ...shiftPremium(d,existing),
         rateCents:num(d.rateCents,0,10000000,'hourly rate'), breakMinutes:d.breakMinutes,autoBreak:(d.autoBreak===true||d.autoBreak===1)?1:0};
       if (shift.autoBreak) shift.breakMinutes=suggestedBreak(shift,settings);
       return shift;
     }
     if (collection === 'expenses') {
-      return {...base, date, amount:num(d.amount,1,100000000,'amount in pounds')};
+      return {...base, date, amount:num(d.amount,1,100000000,'amount in pounds'),
+        category:oneOf(d.category??existing?.category??'Other',expenseCategories)};
     }
     const dueMs = wallTime(date, d.time, settings.zone);
     const sms = d.sms === true ? 1 : 0;
@@ -452,7 +503,7 @@ function applyChange(state, command, makeId, now) {
       check(dueMs > now, 'Choose a future time for a phone alert.');
     }
     const note = d.note === undefined ? existing?.note ?? '' : str(d.note, 240, false);
-    return {...base, note, dueMs, shiftId:null, leadMinutes:null, category:oneOf(d.category,groups), done:existing?.dueMs === dueMs ? existing.done : 0, sms,
+    return {...base, ...(existing?.occurrence?{occurrence:existing.occurrence}:{}), note, dueMs, shiftId:null, leadMinutes:null, category:oneOf(d.category,groups), done:existing?.dueMs === dueMs ? existing.done : 0, sms,
       smsStatus:unchanged ? existing.smsStatus : sms ? 'pending' : 'off'};
   });
   const next = existing ? replace(items[0]) : {...state, [collection]:[...rows,...items]};

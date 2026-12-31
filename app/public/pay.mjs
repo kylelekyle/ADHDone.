@@ -117,6 +117,18 @@ export function suggestedBreak(shift, settings) {
   return minutes >= after ? length : 0;
 }
 
+// Keep the base rate in pence and the premium in hundredths of a rate.
+// This also lets holiday averages include premium pay before penny rounding.
+export function weightedMinutes(shift, paidMinutes) {
+  const percent = shift.ratePercent ?? 100;
+  const after = shift.premiumAfter ?? 0;
+  if (!Number.isInteger(percent) || percent < 100 || percent > 400 ||
+      !Number.isInteger(after) || after < 0 || after > 1500) {
+    throw new RangeError('Use a pay multiplier from 1 to 4 and a threshold from 0 to 25 hours.');
+  }
+  return shift.rateCents * (paidMinutes * 100 + Math.max(0, paidMinutes - after) * (percent - 100));
+}
+
 export function calculateShift(shift, settings) {
   const { date, kind, leaveCents, breakMinutes, rateCents } = shift ?? {};
   const zone = settings?.zone;
@@ -141,6 +153,6 @@ export function calculateShift(shift, settings) {
   }
   // Round gross pay once per shift. Deductions belong to the pay period.
   const paidMinutes = minutes - breakMinutes;
-  const grossCents = Math.round(rateCents * paidMinutes / 60);
+  const grossCents = Math.round(weightedMinutes(shift, paidMinutes) / 6000);
   return { startMs, endMs, minutes, paidMinutes, grossCents, overnight };
 }

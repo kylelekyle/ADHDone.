@@ -1,4 +1,4 @@
-import { addDays, calculateShift, dateInZone, wallTime } from './pay.mjs';
+import { addDays, calculateShift, dateInZone, wallTime, weightedMinutes } from './pay.mjs';
 
 const PAID_WEEKS = 52;
 const MAX_LOOKBACK = 104;
@@ -29,7 +29,7 @@ export function holidayRates(shifts, settings, now = Date.now()) {
     const week = sunday(shift.date);
     if (!history.has(week)) history.set(week, []);
     history.get(week).push({
-      date: shift.date, endMs, paidMinutes, weighted: shift.rateCents * paidMinutes,
+      date: shift.date, endMs, paidMinutes, weighted: weightedMinutes(shift, paidMinutes),
     });
   }
 
@@ -57,9 +57,9 @@ export function holidayRates(shifts, settings, now = Date.now()) {
     const days = dates.size;
     // Round once per result, retaining fractions of a penny across shifts.
     return {
-      dailyCents: days ? Math.round(weighted / (60 * days)) : null,
-      weeklyCents: weeks ? Math.round(weighted / (60 * weeks)) : null,
-      weeks, days, paidMinutes, grossCents: Math.round(weighted / 60), partial,
+      dailyCents: days ? Math.round(weighted / (6000 * days)) : null,
+      weeklyCents: weeks ? Math.round(weighted / (6000 * weeks)) : null,
+      weeks, days, paidMinutes, grossCents: Math.round(weighted / 6000), partial,
     };
   };
 }

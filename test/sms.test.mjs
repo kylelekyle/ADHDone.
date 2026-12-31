@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { initBillAlerts, processBillAlerts, processSms, smsConfigured } from '../app/sms.mjs';
+import { initBillAlerts, processBillAlerts, processSms, smsConfigured, testNotification } from '../app/sms.mjs';
 
 const env = {
   DAYMARK_PASSWORD: 'fake-planner-password-for-tests-only',
@@ -9,6 +9,20 @@ const env = {
 };
 const now = Date.UTC(2026, 4, 3, 10, 45);
 const accepted = () => Response.json({ event: 'message', topic: env.NTFY_TOPIC });
+
+test('the test button only sends the generic message and requires a provider receipt',async()=>{
+  let calls=0;
+  const send=async(url,options)=>{
+    assert.equal(url,'https://ntfy.sh/'+env.NTFY_TOPIC);
+    assert.equal(options.body,'A reminder is due.');
+    calls++;
+    return accepted();
+  };
+  await assert.rejects(testNotification({},send),/Set up/);
+  assert.deepEqual(await testNotification(env,send),{ok:true});
+  assert.equal(calls,1);
+  await assert.rejects(testNotification(env,async()=>Response.json({})),/did not confirm/);
+});
 
 function setup(t) {
   const db = new DatabaseSync(':memory:');

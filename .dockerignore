@@ -5,3 +5,5 @@
 !app/public/*.css
 !app/public/*.html
 !app/public/*.svg
+!app/public/*.webmanifest
+!app/public/*.png

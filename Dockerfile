@@ -5,7 +5,7 @@ ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 DATA_DIR=/home/node SECURE_COOKIE
 
 # Keep the planner code root-owned. The node user's home is the writable SQLite volume.
 COPY app/*.mjs ./
-COPY app/public/*.mjs app/public/*.css app/public/*.svg app/public/*.html ./public/
+COPY app/public/*.mjs app/public/*.css app/public/*.svg app/public/*.html app/public/*.webmanifest app/public/*.png ./public/
 
 USER node
 EXPOSE 8080

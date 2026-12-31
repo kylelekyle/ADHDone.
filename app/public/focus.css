@@ -1,0 +1,58 @@
+.focus-today {padding-block:12px}
+.focus-top,.focus-capture {display:flex;align-items:center;gap:8px 14px;justify-content:space-between;flex-wrap:wrap}
+.focus-today .actions {gap:6px 12px;justify-content:space-between;flex-grow:1}
+.focus-today [data-clock-link]:empty {display:none}
+.focus-today .focus-jump {font-size:16px;letter-spacing:-.3px;color:var(--ink)}
+.focus-today .focus-jump svg {color:var(--accent)}
+.focus-today .quiet,.focus-three .quiet {font-size:13px;padding:8px 12px;min-height:36px}
+.focus-picks {margin-top:6px}
+.focus-picks .row {padding-block:4px;min-height:44px;font-size:14px}
+.focus-picks .row .tick {margin-inline:4px}
+.focus-page .rowtext,.focus-today .rowtext {min-height:36px;justify-content:center}
+.focus-page .row,.focus-today .row {padding-inline:4px}
+.focus-page .row {padding-block:6px;min-height:50px}
+.focus-today .rowtext strong,.focus-page .rowtext strong {font-weight:550}
+.focus-three .cardtop {margin-bottom:5px}
+.focus-three .subtle {margin-bottom:0}
+.focus-three .subtle+.row {margin-top:10px}
+.focus-capture {gap:8px;flex-wrap:nowrap}
+.focus-capture input {flex:1}
+.focus-capture .btn {flex-shrink:0;padding-inline:12px}
+#brain-dump+.row {margin-top:8px}
+.focus-revisit {margin-top:12px;background:var(--soft);border-radius:12px;padding:8px 12px}
+.focus-revisit .focus-top strong {color:var(--accent);font-size:13px}
+.focus-revisit .row {padding-bottom:0;padding-top:2px;min-height:38px}
+.focus-revisit .mini {background:var(--surface)}
+.focus-today .focus-revisit {display:flex;flex-wrap:wrap;gap:5px 12px;align-items:center;font-size:14px}
+.focus-today .focus-revisit>span {color:var(--muted)}
+.focus-today .focus-revisit .rowtext {flex:1 1 140px}
+.focus-fold {border-top:1px solid var(--line);padding-top:5px;margin-top:6px;min-width:0}
+.focus-fold summary {padding-block:10px;cursor:pointer;font-size:14px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.focus-fold summary small {float:right;font-size:13px;color:var(--accent);margin-left:6px}
+.focus-fold summary:hover {color:var(--accent)}
+.focus-tasks>.focus-fold {margin-top:13px}
+.focus-tasks>.focus-fold summary {color:var(--accent)}
+.focus-fold[open] summary {color:var(--accent)}
+.focus-step {width:100%;display:flex;align-items:center;gap:14px;padding:9px 5px;text-align:left;min-height:44px;border-radius:9px;overflow-wrap:anywhere}
+.focus-step:hover {background:var(--hover)}
+.focus-step.complete span+span {text-decoration:line-through;color:var(--muted)}
+.focus-lines {margin-top:16px}
+.focus-lines textarea {display:block;width:100%;border-radius:10px;padding:10px 12px;resize:vertical;border:1px solid var(--control-line);font:inherit;font-size:16px;font-weight:400;line-height:1.6;background:var(--field);color:var(--ink)}
+#focus-timer p {font-size:13px;text-align:center;text-wrap:balance}
+#focus-timer h2 {display:flex;gap:9px;align-items:center}
+#focus-timer h2 svg {color:var(--accent)}
+.focus-face {text-align:center;background:var(--soft);border-radius:14px;margin:14px 0 12px;padding:18px 8px}
+.focus-face .eyebrow {justify-content:center}
+.focus-time {font-size:clamp(46px,7vw,66px);font-weight:600;letter-spacing:-2px;line-height:1.15;margin:3px 0 15px}
+.focus-solo {max-width:520px;margin:clamp(16px,8vh,90px) auto 0;text-align:center}
+.focus-solo .card:first-child {padding-block:clamp(28px,6vh,54px)}
+.focus-solo .eyebrow {justify-content:center}
+.focus-solo h1 {margin:14px 0 24px}
+.focus-solo h1:focus {outline:none}
+#root:has(.focus-solo)>.top,#root:has(.focus-solo) main>header,#root:has(.focus-solo) footer {display:none}
+@media(max-width:620px) {
+  .focus-today .focus-top {gap:2px 12px}
+  .focus-today .focus-revisit .rowtext {flex-basis:100%}
+  .focus-page .stack {gap:14px}
+  .focus-capture .btn {padding-inline:10px;gap:3px}
+}

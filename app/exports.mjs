@@ -81,9 +81,10 @@ const decimal = cents => (cents / 100).toFixed(2);
 export function shiftsCsv({ shifts, settings }) {
   // Retain the original column layout for work-only exports.
   const includeType = shifts.some(s => leaveTypes[s.kind]);
+  const includePremium = shifts.some(s => s.ratePercent > 100);
   const rows = [
     'Shift,Start date,Start time,End date,End time,Time zone,Elapsed minutes,Unpaid break minutes,Paid minutes,Paid hours,Currency,Hourly rate,Gross pay' +
-      (includeType ? ',Type' : '')
+      (includeType ? ',Type' : '') + (includePremium ? ',Pay multiplier,After paid minutes' : '')
   ];
   const ordered = shifts.toSorted((a, b) =>
     a.date.localeCompare(b.date) || (a.start ?? '').localeCompare(b.start ?? '')
@@ -100,6 +101,7 @@ export function shiftsCsv({ shifts, settings }) {
       leave ? '' : decimal(shift.rateCents), shift.holidaySource === 'pending' ? '' : decimal(pay.grossCents),
     ];
     if (includeType) row.push(leave ?? 'Work');
+    if (includePremium) row.push(...(leave ? ['', ''] : [decimal(shift.ratePercent ?? 100), shift.premiumAfter ?? 0]));
     rows.push(row.join(','));
   }
   // UTF-8 signature for spreadsheet apps that otherwise assume a local code page.

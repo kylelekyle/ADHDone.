@@ -38,6 +38,7 @@ async function planner(t, seed) {
     for (const suffix of ['', '-wal', '-shm']) {
       rmSync(join(directory, 'daymark.sqlite' + suffix), { force: true });
     }
+    rmSync(join(directory,'backups'),{force:true,recursive:true});
     rmdirSync(directory);
   });
 
@@ -578,4 +579,68 @@ test('settings, shifts, reminders and expenses survive restarts and export corre
   assert.deepEqual(state, restored.state);
   assert.equal(state.reminders[0].done, 1);
   assert.deepEqual(state.expenses, []);
+});
+
+test('daily and manual backups are private, restore all planner sections and keep a rollback copy',async t=>{
+  const {request,login,change,restart}=await planner(t);
+  await request('/api/backups',{status:401});
+  await request('/api/backup',{status:401,body:{}});
+  await request('/api/restore',{status:401,body:{}});
+  await request('/api/test-alert',{status:401,body:{}});
+  const session=await login();
+  const {cookie}=session;
+  await request('/api/test-alert',{cookie,body:{},status:400});
+  await request('/api/backup',{cookie,body:{},headers:{'sec-fetch-site':'cross-site'},status:403});
+  const list=async()=> (await request('/api/backups',{cookie})).data.items;
+  assert.equal((await list()).filter(b=>b.kind==='daily').length,1);
+  await change(session,{type:'focus',action:'task',data:{title:'Buy tea',selected:true}});
+  await change(session,{type:'finance',action:'pot',data:{title:'Car',goalCents:100000,openingCents:20000}});
+  await change(session,{type:'save',collection:'expenses',data:{...expense,category:'Transport'}});
+  await change(session,{type:'save',collection:'reminders',data:{...reminder,date:new Date().toISOString().slice(0,10),every:7,forever:true}});
+  await change(session,{type:'save',collection:'shifts',data:{...shift,ratePercent:150,premiumAfter:240}});
+  await change(session,{type:'bill',action:'add',data:{title:'Rent',date:'2027-01-01',amount:50000,frequency:'monthly',directDebit:true,phone:false,until:null,monthEnd:false}});
+  await change(session,{type:'settings',data:{...session.state.settings,rateCents:1500}});
+  const {name}=(await request('/api/backup',{cookie,body:{}})).data;
+  await request('/api/backups/'+name,{status:401});
+  await request('/api/backups/daymark.sqlite',{cookie,status:400});
+  const download=await request('/api/backups/'+name,{cookie});
+  assert.match(download.data,/^SQLite format 3/);
+  const saved=session.state.revision;
+  await change(session,{type:'delete',collection:'expenses',id:session.state.expenses[0].id});
+  const revision=session.state.revision;
+  const restore=(body,status=200)=>request('/api/restore',{cookie,body,status});
+  await restore({name,revision},400);
+  await restore({name,revision:saved,confirm:true},409);
+  await restore({name:'../daymark.sqlite',revision,confirm:true},400);
+  const {data}=await restore({name,revision,confirm:true});
+  assert.equal(data.revision,revision+1);
+  assert.equal(data.settings.focus.tasks[0].title,'Buy tea');
+  assert.equal(data.settings.finance.pots[0].title,'Car');
+  assert.equal(data.settings.reminderPlans.length,1);
+  assert.equal(data.reminders.length,7);
+  assert.equal(data.shifts[0].ratePercent,150);
+  assert.equal(data.shifts[0].premiumAfter,240);
+  assert.equal(data.bills[0].directDebit,1);
+  assert.equal(data.expenses[0].category,'Transport');
+  const undo=(await list()).find(b=>b.kind==='undo');
+  assert.ok(undo);
+  await restore({name:undo.name,revision:data.revision,confirm:true});
+  for(let i=0;i<6;i++)await request('/api/backup',{cookie,body:{}});
+  assert.equal((await list()).filter(b=>b.kind==='saved').length,5);
+  await restart();
+  const restored=await login();
+  assert.equal(restored.state.expenses.length,0);
+  assert.equal(restored.state.reminders.length,7);
+  assert.equal((await request('/api/backups',{cookie:restored.cookie})).data.items.filter(b=>b.kind==='daily').length,1);
+});
+
+test('standalone phone shell links only bundled assets',async t=>{
+  const {request}=await planner(t);
+  const html=(await request('/')).data;
+  assert.match(html,/apple-touch-icon/);
+  const manifest=JSON.parse((await request('/planner.webmanifest')).data);
+  assert.equal(manifest.display,'standalone');
+  assert.equal(manifest.start_url,'./');
+  assert.match((await request('/apple-touch-icon.png')).headers.get('content-type'),/^image\/png/);
+  for(const path of ['budget.mjs','finance-ui.mjs','focus.mjs','focus-ui.mjs','repeats.mjs','rota.mjs','tools.mjs','focus.css','finance.css','rota.css','tools.css'])await request('/'+path);
 });

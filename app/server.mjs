@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { changeState, repriceHolidays, defaults, collections } from './public/model.mjs';
-import { initBillAlerts, processBillAlerts, processSms, smsConfigured } from './sms.mjs';
+import { initBillAlerts, processBillAlerts, processSms, smsConfigured, testNotification } from './sms.mjs';
+import { snapshots } from './backups.mjs';
+import { extendReminders } from './public/repeats.mjs';
+import { dateInZone } from './public/pay.mjs';
 import { calendarIcs, shiftsCsv } from './exports.mjs';
 
 const password = process.env.DAYMARK_PASSWORD;
@@ -40,17 +43,24 @@ if (!db.prepare('PRAGMA table_info(bills)').all().some(c => c.name === 'directDe
   db.exec('ALTER TABLE bills ADD COLUMN directDebit INTEGER NOT NULL DEFAULT 0 CHECK(directDebit IN (0,1))');
 }
 const shiftColumns = db.prepare('PRAGMA table_info(shifts)').all().map(c=>c.name);
+if(!shiftColumns.includes('ratePercent')) db.exec('ALTER TABLE shifts ADD COLUMN ratePercent INTEGER');
+if(!shiftColumns.includes('premiumAfter')) db.exec('ALTER TABLE shifts ADD COLUMN premiumAfter INTEGER');
+if(!db.prepare('PRAGMA table_info(expenses)').all().some(c=>c.name==='category')) db.exec("ALTER TABLE expenses ADD COLUMN category TEXT NOT NULL DEFAULT 'Other'");
 if(!shiftColumns.includes('kind')) db.exec("ALTER TABLE shifts ADD COLUMN kind TEXT DEFAULT 'work'");
 if(!shiftColumns.includes('leaveCents')) db.exec("ALTER TABLE shifts ADD COLUMN leaveCents INTEGER");
 if(!shiftColumns.includes('autoBreak')) db.exec("ALTER TABLE shifts ADD COLUMN autoBreak INTEGER DEFAULT 0");
 // Existing leave, including a manual £0 day, keeps the original amount.
 if(!shiftColumns.includes('autoHoliday')) db.exec("ALTER TABLE shifts ADD COLUMN autoHoliday INTEGER NOT NULL DEFAULT 0 CHECK(autoHoliday IN (0,1))");
 const fields = db.prepare('PRAGMA table_info(reminders)').all().map(c=>c.name);
+if(!fields.includes('commute')) db.exec('ALTER TABLE reminders ADD COLUMN commute INTEGER');
+if(!fields.includes('occurrence')) db.exec('ALTER TABLE reminders ADD COLUMN occurrence TEXT');
 if(!fields.includes('shiftId')) db.exec('ALTER TABLE reminders ADD COLUMN shiftId TEXT');
 if(!fields.includes('leadMinutes')) db.exec('ALTER TABLE reminders ADD COLUMN leadMinutes INTEGER');
 if(!fields.includes('note')) db.exec("ALTER TABLE reminders ADD COLUMN note TEXT NOT NULL DEFAULT ''");
 db.prepare('INSERT OR IGNORE INTO profile VALUES (1, ?, 0)').run(JSON.stringify(defaults));
 initBillAlerts(db);
+const backups=snapshots(db,dir,collections);
+let nextTest=0, lastExtended, lastBackupAttempt=0, backupWarning=false;
 const tables = {};
 for (const name of collections) {
   const columns = db.prepare('PRAGMA table_info(' + name + ')').all().map(c=>c.name);
@@ -65,6 +75,14 @@ function loadRecords() {
   const {value, revision} = db.prepare('SELECT * FROM profile WHERE id=1').get();
   const state = {settings:{...defaults, ...JSON.parse(value)}, revision, push:smsConfigured()};
   for (const name of collections) state[name] = tables[name].list.all();
+  for (const s of state.shifts) {
+    if (s.ratePercent==null) delete s.ratePercent;
+    if (s.premiumAfter==null) delete s.premiumAfter;
+  }
+  for (const r of state.reminders) {
+    if (r.occurrence==null) delete r.occurrence;
+    if (r.commute==null) delete r.commute;
+  }
   return state;
 }
 function readState() {
@@ -72,13 +90,14 @@ function readState() {
   return repriceHolidays(loadRecords());
 }
 
-function write(command) {
+function write(command, extendOnly=false) {
   db.exec('BEGIN IMMEDIATE');
   try {
     // changeState prices the final rota once, including every day of a batch.
     const before = loadRecords();
-    if(command.revision !== before.revision) throw new HttpError(409,'Your planner changed on another device. Refresh and try again.');
-    const after = changeState(before, command, randomUUID);
+    if(!extendOnly && command.revision !== before.revision) throw new HttpError(409,'Your planner changed on another device. Refresh and try again.');
+    const after = extendOnly ? extendReminders(before,randomUUID) : changeState(before, command, randomUUID);
+    if (extendOnly && after===before) { db.exec('COMMIT'); return; }
     if (command.type === 'bill' && command.action === 'edit') {
       // A split gives earlier occurrences their own schedule ID. Carry over
       // delivery history so a change during the alert window can't resend.
@@ -115,8 +134,10 @@ const sessions = new Map();
 const attempts = new Map();
 const hash = input => createHash('sha256').update(input).digest();
 const staticFiles = new Map();
-for (const name of ['index.html','app.mjs','model.mjs','holiday.mjs','bills.mjs','tax.mjs','pay.mjs','style.css','dark.css','hills.svg','mark.svg']) {
-  const type = ({html:'text/html',css:'text/css',mjs:'text/javascript',svg:'image/svg+xml'})[name.split('.').pop()];
+for (const name of ['index.html','app.mjs','model.mjs','holiday.mjs','bills.mjs','tax.mjs','pay.mjs','style.css','dark.css','hills.svg','mark.svg',
+  'repeats.mjs','focus.mjs','focus-ui.mjs','focus.css','budget.mjs','finance-ui.mjs','finance.css','rota.mjs','rota.css',
+  'tools.mjs','tools.css','planner.webmanifest','apple-touch-icon.png']) {
+  const type = ({html:'text/html',css:'text/css',mjs:'text/javascript',svg:'image/svg+xml',webmanifest:'application/manifest+json',png:'image/png'})[name.split('.').pop()];
   staticFiles.set(name==='index.html'?'/':'/'+name, {body:readFileSync(new URL('./public/'+name, import.meta.url)),type});
 }
 async function body(req) {
@@ -175,6 +196,29 @@ const app = createServer(async (req,res)=>{
     }
     if(!(sessions.get(token)>Date.now())) throw new HttpError(401,'Sign in to your planner.');
     if(isGet && path==='/api/state') return send(200,readState());
+    if(isGet && path==='/api/backups') return send(200,{items:backups.list(),warning:backupWarning});
+    if(isGet && path.startsWith('/api/backups/')){
+      const name=path.slice('/api/backups/'.length);
+      const file=backups.pathFor(name);
+      res.setHeader('Content-Disposition','attachment; filename="ADHDone-'+name+'"');
+      return send(200,readFileSync(file),'application/octet-stream');
+    }
+    if(req.method==='POST' && ['/api/backup','/api/restore','/api/test-alert'].includes(path)) {
+      const input=await body(req);
+      if(!(sessions.get(token)>Date.now())) throw new HttpError(401,'Sign in again.');
+      if(path==='/api/test-alert'){
+        if(Date.now()<nextTest) throw new HttpError(429,'Wait 30 seconds before sending another test.');
+        nextTest=Date.now()+30000;
+        return send(200,await testNotification());
+      }
+      if(path==='/api/backup') return send(200,{name:backups.save('saved')});
+      if(input.confirm!==true || !Number.isSafeInteger(input.revision)) throw new HttpError(400,'Confirm the backup to restore.');
+      if(input.revision!==db.prepare('SELECT revision FROM profile WHERE id=1').get().revision) throw new HttpError(409,'Planner changed. Refresh before restoring.');
+      backups.restore(input.name,input.revision);
+      lastExtended=null;
+      maintain();
+      return send(200,readState());
+    }
     if(isGet && ['/api/calendar.ics','/api/shifts.csv'].includes(path)) {
       const calendar=path.endsWith('ics');
       res.setHeader('Content-Disposition','attachment; filename="ADHDone-'+path.slice(5)+'"');
@@ -199,7 +243,22 @@ const app = createServer(async (req,res)=>{
     return send(500,{error:'Could not access your planner. Check the server and retry.'});
   }
 });
+function maintain(){
+  const now=Date.now();
+  const settings=JSON.parse(db.prepare('SELECT value FROM profile WHERE id=1').get().value);
+  const day=dateInZone(now,settings.zone);
+  if(lastExtended!==day){
+    if(settings.reminderPlans?.length)write({},true);
+    lastExtended=day;
+  }
+  if(now-lastBackupAttempt>60000){
+    lastBackupAttempt=now;
+    try { backups.daily(settings.zone,now); backupWarning=false; }
+    catch { backupWarning=true; console.error('Check the backup folder and free space.'); }
+  }
+}
 function tick() {
+  try { maintain(); } catch { console.error('Could not extend reminders.'); }
   for (const [id,exp] of sessions) if(exp<=Date.now()) sessions.delete(id);
   for (const [ip,box] of attempts) if(box.expires<=Date.now()) attempts.delete(ip);
   processSms(db).catch(()=>console.error('Could not process phone alerts.'));

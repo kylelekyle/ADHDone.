@@ -1,0 +1,26 @@
+.rota-progress{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));
+  gap:14px;border-top:1px solid var(--line);padding-top:15px
+}
+.rota-progress>div{display:grid;align-content:start;gap:4px;min-width:0}
+.rota-progress b{font-size:15px;overflow-wrap:anywhere}
+.rota-progress small{line-height:1.45}
+.premium-block,.weekextras{min-width:0}
+.premium-block summary,.weekextras summary{padding:4px 0}
+.premium-block .fields,.weekextras .fields{margin:10px 0 6px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.weekextras summary{font-size:13px}
+.weekextras summary span{color:var(--muted)}
+.rotarow .weekextras .field span{
+  position:static;clip-path:none;width:auto;height:auto;white-space:normal;
+  font-size:13px;color:var(--muted);margin-bottom:5px
+}
+.weekextras [type=checkbox]{height:18px;width:18px;flex:none}
+.copyresult:not(:empty){font-size:14px;padding:0 0 12px}
+.weekintro .actions{gap:6px 16px}
+.alertphone{align-self:center}
+.alertphone input{flex:none}
+@media(max-width:480px){
+  .fields:has(.alertphone){grid-template-columns:repeat(2,minmax(0,1fr))}
+  .fields:has(>.alertphone)>.field:has([name=alertMinutes]),.fields>.alertphone{grid-column:1/-1}
+  .fields>.alertphone{margin-top:0}
+}
