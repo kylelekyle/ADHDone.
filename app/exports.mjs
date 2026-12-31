@@ -1,0 +1,107 @@
+import { calculateShift, dateInZone } from './public/pay.mjs';
+
+const crlf = '\r\n';
+const leaveTypes = { holiday: 'Holiday', ssp: 'SSP' };
+
+function utc(ms) {
+  return new Date(ms).toISOString().slice(0, 19).replaceAll(/[-:]/g, '') + 'Z';
+}
+
+function calendarText(value) {
+  return value.replace(/([\\,;])/g, '\\$1')
+    .replace(/\r\n?|\n/g, '\\n')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+}
+
+// RFC 5545 limits each physical line to 75 bytes, including the continuation space.
+function fold(line) {
+  if (Buffer.byteLength(line) <= 75) return line;
+  let result = '';
+  let bytes = 0;
+  for (const char of line) {
+    const size = Buffer.byteLength(char);
+    if (bytes + size > 75) {
+      result += crlf + ' ';
+      bytes = 1;
+    }
+    result += char;
+    bytes += size;
+  }
+  return result;
+}
+
+export function calendarIcs({ shifts, reminders, settings }, now = Date.now()) {
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ADHDone.//Calendar//EN'];
+  const stamp = 'DTSTAMP:' + utc(now);
+
+  function event(kind, record, start, end, leave = '') {
+    // An all-day event ends at the following local date, exclusively.
+    const instant = ms => leave
+      ? ';VALUE=DATE:' + dateInZone(ms, settings.zone).replaceAll('-', '')
+      : ':' + utc(ms);
+    const title = leave && record.title !== leave ? leave + ' – ' + record.title : record.title;
+    lines.push(
+      'BEGIN:VEVENT',
+      'UID:' + kind + '-' + calendarText(record.id) + '@daymark.local',
+      stamp,
+      'DTSTART' + instant(start),
+      'DTEND' + instant(end),
+      'SUMMARY:' + calendarText(title),
+      ...(leave ? ['CATEGORIES:' + leave] : []),
+      'CLASS:PRIVATE',
+      kind === 'reminder' ? 'TRANSP:TRANSPARENT' : 'TRANSP:OPAQUE',
+      'END:VEVENT'
+    );
+  }
+
+  for (const shift of shifts) {
+    const { startMs, endMs } = calculateShift(shift, settings);
+    event('shift', shift, startMs, endMs, leaveTypes[shift.kind]);
+  }
+  for (const reminder of reminders) {
+    if (!reminder.done) event('reminder', reminder, reminder.dueMs, reminder.dueMs + 15 * 60_000);
+  }
+  // An empty calendar still needs a component. Avoid inventing an event.
+  if (!shifts.length && reminders.every(r => r.done)) {
+    lines.push('BEGIN:VFREEBUSY', 'UID:empty-' + now + '@daymark.local', stamp, 'END:VFREEBUSY');
+  }
+  lines.push('END:VCALENDAR', '');
+  return lines.map(fold).join(crlf);
+}
+
+function csvText(value) {
+  // Neutralize spreadsheet formulas, including full-width variants and hidden prefixes.
+  const cell = value.replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
+  const prefix = /^[\s\p{Cf}]*[=+\-@＝＋－＠]/u.test(cell) ? "'" : '';
+  return '"' + prefix + cell.replaceAll('"', '""') + '"';
+}
+
+const decimal = cents => (cents / 100).toFixed(2);
+
+export function shiftsCsv({ shifts, settings }) {
+  // Retain the original column layout for work-only exports.
+  const includeType = shifts.some(s => leaveTypes[s.kind]);
+  const rows = [
+    'Shift,Start date,Start time,End date,End time,Time zone,Elapsed minutes,Unpaid break minutes,Paid minutes,Paid hours,Currency,Hourly rate,Gross pay' +
+      (includeType ? ',Type' : '')
+  ];
+  const ordered = shifts.toSorted((a, b) =>
+    a.date.localeCompare(b.date) || (a.start ?? '').localeCompare(b.start ?? '')
+  );
+  for (const shift of ordered) {
+    const pay = calculateShift(shift, settings);
+    const leave = leaveTypes[shift.kind];
+    const timing = leave
+      ? ['', shift.date, '', csvText(settings.zone), '', '', '', '']
+      : [shift.start, dateInZone(pay.endMs, settings.zone), shift.end, csvText(settings.zone),
+        pay.minutes, shift.breakMinutes, pay.paidMinutes, (pay.paidMinutes / 60).toFixed(4)];
+    const row = [
+      csvText(shift.title), shift.date, ...timing, csvText(settings.currency ?? 'GBP'),
+      leave ? '' : decimal(shift.rateCents), decimal(pay.grossCents),
+    ];
+    if (includeType) row.push(leave ?? 'Work');
+    rows.push(row.join(','));
+  }
+  // UTF-8 signature for spreadsheet apps that otherwise assume a local code page.
+  return '\uFEFF' + rows.join(crlf) + crlf;
+}

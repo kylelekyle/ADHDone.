@@ -1,0 +1,372 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const script = fileURLToPath(new URL('../app/server.mjs', import.meta.url));
+const shift = {
+  title: 'Night cover', date: '2026-07-10', start: '22:00', end: '06:00',
+  rateCents: 1500, breakMinutes: 30,
+};
+const reminder = {
+  title: 'Return keys', date: '2026-07-11', time: '09:15', category: 'Work',
+};
+const expense = { title: 'Train ticket', date: '2026-07-10', amount: 740 };
+
+// Start the actual server on an ephemeral loopback port. No user credentials,
+// delivery settings or working data are inherited from an existing installation.
+async function planner(t, seed) {
+  const directory = mkdtempSync(join(tmpdir(), 'daymark-test-'));
+  const password = randomBytes(32).toString('hex');
+  let child, closed, origin;
+
+  async function stop() {
+    if (!child) return;
+    child.kill();
+    await closed;
+  }
+  t.after(async () => {
+    await stop();
+    for (const suffix of ['', '-wal', '-shm']) {
+      rmSync(join(directory, 'daymark.sqlite' + suffix), { force: true });
+    }
+    rmdirSync(directory);
+  });
+
+  async function restart(topic = '') {
+    await stop();
+    // A restart can test new container settings, but the child must never
+    // deliver a notification, even if a regression queues one immediately.
+    const offline = 'data:text/javascript,' + encodeURIComponent('globalThis.fetch = () => process.exit(91)');
+    child = spawn(process.execPath, ['--import', offline, script], {
+      windowsHide: true, cwd: directory, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { HOST: '127.0.0.1', PORT: '0', DATA_DIR: directory, DAYMARK_PASSWORD: password, NTFY_TOPIC: topic },
+    });
+    closed = new Promise(resolve => child.once('close', resolve));
+    let errors = '';
+    child.stderr.on('data', chunk => { errors += chunk; });
+    child.once('error', error => { errors += error.message; });
+    const lines = createInterface({ input: child.stdout });
+    const startupTimeout = setTimeout(() => child.kill('SIGKILL'), 10_000);
+    try {
+      for await (const line of lines) {
+        const address = line.match(/^ADHDone\. · Listening on (127\.0\.0\.1:\d+)$/);
+        if (address) {
+          origin = 'http://' + address[1];
+          return;
+        }
+      }
+    } finally {
+      clearTimeout(startupTimeout);
+    }
+    await closed;
+    throw new Error('Could not start ADHDone. ' + errors);
+  }
+
+  async function request(path, { body, cookie, status = 200, headers = {} } = {}) {
+    const post = body !== undefined;
+    const res = await fetch(origin + path, {
+      method: post ? 'POST' : 'GET',
+      headers: {
+        ...(post && { 'content-type': 'application/json', 'x-daymark': '1' }),
+        ...(cookie && { cookie }), ...headers,
+      },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
+    });
+    const data = res.headers.get('content-type').includes('application/json')
+      ? await res.json() : await res.text();
+    assert.equal(JSON.stringify(data).includes(password), false, 'Planner password disclosed in ' + path);
+    assert.equal(res.status, status, path + ' returned ' + res.status + ' ' + (data.error ?? ''));
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    return { data, headers: res.headers };
+  }
+
+  async function login() {
+    const { data, headers } = await request('/api/login', { body: { password } });
+    const setCookie = headers.get('set-cookie');
+    assert.match(setCookie, /^daymark=[a-f0-9]{64};/);
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    return { cookie: setCookie.split(';')[0], state: data };
+  }
+
+  async function change(session, command, status = 200) {
+    const { data } = await request('/api/change', {
+      cookie: session.cookie, body: { ...command, revision: session.state.revision }, status,
+    });
+    if (status !== 200) return data;
+    assert.equal(data.revision, session.state.revision + 1);
+    session.state = data;
+    return data;
+  }
+
+  if (seed) {
+    const db = new DatabaseSync(join(directory, 'daymark.sqlite'));
+    try { seed(db); } finally { db.close(); }
+  }
+  await restart();
+  return { request, login, change, restart };
+}
+
+test('changing just pay dates preserves the rota, profile and dates through a restart', async t => {
+  const { login, restart, change } = await planner(t);
+  const session = await login();
+  await change(session, { type:'settings', data:{...session.state.settings,cycle:'custom',cycleDays:35,taxCode:'S1257L'} });
+  await change(session, { type:'save', collection:'shifts', data:shift });
+  const before=session.state;
+  await change(session, { type:'payDates', data:{cutoffDay:0,payDay:2} },400);
+  await change(session, { type:'payDates', data:{cutoffDay:25,payDay:42} },400);
+  await change(session, { type:'payDates', data:{cutoffDay:25,payDay:3,taxCode:'NT'} });
+  assert.deepEqual(session.state.settings,{...before.settings, cycle:'payday',cutoffDay:25,payDay:3});
+  assert.deepEqual(session.state.shifts,before.shifts);
+  await restart();
+  assert.deepEqual((await login()).state,session.state);
+});
+
+test('reloading the topic enables phone reminders without disclosing it to any client', async t => {
+  const { login, restart, change, request } = await planner(t);
+  const topic = 'TestTopic1234567'.repeat(2);
+  const save = { type: 'save', collection: 'reminders',
+    data: { ...reminder, date: '2099-07-11', sms: true, note: 'Private test note' } };
+  await restart(topic.slice(1));
+  const disabled = await login();
+  assert.equal(disabled.state.push, false);
+  assert.equal(JSON.stringify(disabled.state).includes(topic.slice(1)), false);
+  await change(disabled, save, 400);
+  await restart(topic);
+  const session = await login();
+  assert.equal(session.state.push, true);
+  assert.equal(JSON.stringify(session.state).includes(topic), false);
+  await change(session, save);
+  assert.equal(session.state.reminders[0].smsStatus, 'pending');
+  assert.equal(JSON.stringify(session.state).includes(topic), false);
+  for (const path of ['/api/state', '/api/calendar.ics', '/api/shifts.csv', '/app.mjs', '/health']) {
+    const { data } = await request(path, { cookie: session.cookie });
+    assert.equal(JSON.stringify(data).includes(topic), false, 'Topic disclosed in ' + path);
+  }
+  await restart();
+  const restored = await login();
+  assert.equal(restored.state.push, false);
+  assert.deepEqual(restored.state.reminders, session.state.reminders);
+});
+
+test('upgrading older shifts preserves manual unpaid breaks and previous settings', async t => {
+  const { login, change, restart } = await planner(t, db => {
+    db.exec(`
+      CREATE TABLE profile (id INTEGER PRIMARY KEY, value TEXT NOT NULL, revision INTEGER NOT NULL);
+      INSERT INTO profile VALUES (1, '{"name":"Sam","breakMinutes":45,"configured":true}', 8);
+      CREATE TABLE shifts (id TEXT PRIMARY KEY, title TEXT, series TEXT, date TEXT,
+        start TEXT, end TEXT, rateCents INTEGER, breakMinutes INTEGER);
+      INSERT INTO shifts VALUES ('old', 'Shop', '', '2026-07-06', '09:00', '17:00', 1400, 20);
+    `);
+  });
+  const session = await login();
+  const { shifts, revision, settings } = session.state;
+  assert.equal(revision, 8);
+  assert.equal(settings.name, 'Sam');
+  assert.equal(settings.breakMinutes, 45);
+  assert.equal(settings.monthStart, 1);
+  assert.deepEqual(shifts, [{
+    id: 'old', title: 'Shop', series: '', date: '2026-07-06', start: '09:00', end: '17:00',
+    rateCents: 1400, breakMinutes: 20, kind: 'work', leaveCents: null, autoBreak: 0,
+  }]);
+  await change(session, { type: 'week', data: {
+    start: '2026-07-06', entries: [{ ...shifts[0], end: '18:00' }],
+  } });
+  await restart();
+  const restored = await login();
+  assert.deepEqual(restored.state.shifts, [{ ...shifts[0], end: '18:00' }]);
+  assert.equal(restored.state.revision, 9);
+});
+
+test('older reminders gain private notes that survive a restart and stay out of exports', async t => {
+  const { login, change, request, restart } = await planner(t, db => {
+    db.exec(`
+      CREATE TABLE reminders (id TEXT PRIMARY KEY, title TEXT, series TEXT, dueMs INTEGER,
+        category TEXT, done INTEGER, sms INTEGER, smsStatus TEXT);
+      INSERT INTO reminders VALUES ('old', 'Return keys', '', 1783761300000, 'Work', 0, 0, 'off');
+    `);
+  });
+  const session = await login();
+  assert.equal(session.state.reminders[0].note, '');
+  await change(session, { type: 'save', collection: 'reminders', id: 'old',
+    data: { ...reminder, note: 'Private details' } });
+  await restart();
+  const { state, cookie } = await login();
+  assert.equal(state.reminders[0].note, 'Private details');
+  const { data } = await request('/api/calendar.ics', { cookie });
+  assert.match(data, /Return keys/);
+  assert.doesNotMatch(data, /Private details/);
+});
+
+test('undoing the latest snooze works across restarts and consumes the saved undo', async t => {
+  const { login, change, restart } = await planner(t);
+  const session = await login();
+  await change(session, { type:'save', collection:'reminders', data:{ ...reminder, date:'2099-01-01' } });
+  const [original] = session.state.reminders;
+  const command = { collection:'reminders', id:original.id };
+  await change(session, { ...command, type:'snooze' });
+  await restart();
+  const reopened = await login();
+  assert.equal(reopened.state.settings.lastSnooze.id, original.id);
+  assert.equal(reopened.state.reminders[0].dueMs, original.dueMs + 600000);
+  await change(reopened, { ...command, type:'unsnooze' });
+  await restart();
+  const restored = await login();
+  assert.deepEqual(restored.state.reminders, [original]);
+  assert.equal(restored.state.settings.lastSnooze, undefined);
+  await change(restored, { ...command, type:'unsnooze' }, 400);
+});
+
+test('week saves commit work, holiday and sick pay together and roll back invalid changes', async t => {
+  const { login, change, request, restart } = await planner(t);
+  const session = await login();
+  const start = '2026-07-06';
+  const entries = [
+    { ...shift, date: start, kind: 'work', autoBreak: true, breakMinutes: 0 },
+    { title: 'Holiday', date: '2026-07-08', kind: 'holiday', leaveCents: 10800 },
+    { title: 'Sick day', date: '2026-07-09', kind: 'ssp', leaveCents: 2465 },
+  ];
+  await change(session, { type: 'week', data: { start, entries } });
+  const { shifts } = session.state;
+  assert.deepEqual(shifts.map(s => [s.kind, s.autoBreak, s.breakMinutes, s.leaveCents]), [
+    ['work', 1, 30, null], ['holiday', 0, 0, 10800], ['ssp', 0, 0, 2465],
+  ]);
+  await change(session, { type: 'week', data: { start, entries: [
+    { ...shifts[0], remove: true }, { ...shifts[1], leaveCents: -1 },
+  ] } }, 400);
+  assert.deepEqual((await request('/api/state', { cookie: session.cookie })).data, session.state);
+  await restart();
+  assert.deepEqual((await login()).state, session.state);
+});
+
+test('planner data and downloads require an active session and logout revokes it', async t => {
+  const { request, login } = await planner(t);
+  assert.deepEqual((await request('/health')).data, { ok: true });
+  assert.match((await request('/')).headers.get('content-type'), /^text\/html/);
+  await request('/api/login', { body: { password: 'incorrect' }, status: 401 });
+  await request('/api/change', { body: {}, status: 401 });
+  for (const path of ['/api/state', '/api/calendar.ics', '/api/shifts.csv']) {
+    await request(path, { status: 401 });
+  }
+  const { cookie, state } = await login();
+  assert.equal(state.revision, 0);
+  assert.equal(state.push, false);
+  assert.deepEqual((await request('/api/state', { cookie })).data, state);
+  const logout = await request('/api/logout', { cookie, body: {} });
+  assert.match(logout.headers.get('set-cookie'), /^daymark=; Max-Age=0/);
+  await request('/api/state', { cookie, status: 401 });
+  await request('/api/shifts.csv', { cookie, status: 401 });
+});
+
+test('the dark app shell and artwork are available on a new server', async t => {
+  const {request} = await planner(t);
+  const html = (await request('/')).data;
+  assert.match(html,/data-theme="dark"/);
+  assert.ok(html.includes('<title>ADHDone.</title>'));
+  for(const path of ['style.css','dark.css','mark.svg','hills.svg','app.mjs','pay.mjs','tax.mjs','model.mjs']){
+    const {data,headers} = await request('/'+path);
+    assert.ok(data.length>50);
+    assert.match(headers.get('content-type'),/^(text\/(css|javascript)|image\/svg\+xml)/);
+  }
+});
+
+test('rota patterns, day rates and days off persist without changing saved shifts', async t => {
+  const {login,change,restart} = await planner(t);
+  const session = await login();
+  const night = {start:'21:30',end:'05:30',rateCents:1850};
+  const preset = data=>({type:'preset',data});
+  await change(session,{type:'save',collection:'shifts',data:shift});
+  await change(session,preset({key:'night',...night}));
+  await change(session,preset({key:'holiday',leaveCents:12500}));
+  await change(session,preset({key:'ssp',leaveCents:2465}));
+  await change(session,{type:'week',data:{start:'2026-07-06',entries:[{date:'2026-07-08',off:true}]}});
+  await change(session,{type:'settings',data:{...session.state.settings,rateCents:1600,presets:{}}});
+  for(const data of [{key:'unknown'}, {key:'night',...night,end:night.start},
+    {key:'early',...night,rateCents:-1},{key:'ssp',leaveCents:-1}]){
+    await change(session,preset(data),400);
+  }
+  await restart();
+  const {state} = await login();
+  assert.deepEqual(state.settings.presets.night,night);
+  assert.equal(state.settings.holidayCents,12500);
+  assert.equal(state.settings.sspCents,2465);
+  assert.deepEqual(state.settings.offDates,['2026-07-08']);
+  assert.equal(state.shifts[0].rateCents,shift.rateCents);
+});
+
+test('invalid requests and stale edits leave saved changes intact', async t => {
+  const { request, login, change } = await planner(t);
+  const first = await login();
+  const second = await login();
+  const { cookie } = first;
+  const save = { type: 'save', collection: 'shifts', data: shift };
+  for (const headers of [{ 'x-daymark': '' }, { 'content-type': 'text/plain' }, { 'sec-fetch-site': 'cross-site' }]) {
+    await request('/api/change', { cookie, headers, body: { ...save, revision: 0 }, status: 403 });
+  }
+  await request('/api/change', { cookie, body: '{', status: 400 });
+  await request('/api/change', { cookie, body: { title: 'x'.repeat(8193) }, status: 413 });
+  await change(first, { ...save, data: { ...shift, breakMinutes: 480 } }, 400);
+  await change(first, { type: 'settings', data: { ...first.state.settings, taxCode: '?' } }, 400);
+  await change(first, { type: 'save', collection: 'reminders', data: { ...reminder, sms: true } }, 400);
+  await change(first, save);
+  await change(first, save, 400);
+  await change(second, { type: 'save', collection: 'expenses', data: expense }, 409);
+  second.state = (await request('/api/state', { cookie: second.cookie })).data;
+  assert.deepEqual(second.state, first.state);
+  await change(second, { type: 'save', collection: 'expenses', data: expense });
+  assert.equal(second.state.expenses.length, 1);
+  assert.deepEqual(second.state.shifts, first.state.shifts);
+});
+
+test('settings, shifts, reminders and expenses survive restarts and export correctly', async t => {
+  const { request, login, change, restart } = await planner(t);
+  const session = await login();
+  await change(session, { type: 'settings', data: {
+    ...session.state.settings, name: 'Sam', taxCode: 's1257l', rateCents: 1500,
+    zone: 'Europe/London', cycle: 'fortnightly', breakMinutes: 30,
+  } });
+  assert.equal(session.state.settings.taxCode, 'S1257L');
+  assert.equal(session.state.settings.configured, true);
+  await change(session, { type: 'save', collection: 'shifts', data: shift });
+  const id = session.state.shifts[0].id;
+  await change(session, { type: 'save', collection: 'shifts', id, data: { ...shift, end: '07:00' } });
+  assert.equal(session.state.shifts.length, 1);
+  assert.equal(session.state.shifts[0].id, id);
+  await change(session, { type: 'save', collection: 'reminders', data: reminder });
+  await change(session, { type: 'save', collection: 'expenses', data: expense });
+
+  await restart();
+  await request('/api/state', { cookie: session.cookie, status: 401 });
+  const restored = await login();
+  assert.deepEqual(restored.state, session.state);
+  const { cookie } = restored;
+  const ics = await request('/api/calendar.ics', { cookie });
+  assert.match(ics.headers.get('content-type'), /^text\/calendar/);
+  assert.equal(ics.headers.get('content-disposition'), 'attachment; filename="ADHDone-calendar.ics"');
+  assert.ok(ics.data.includes('DTSTART:20260710T210000Z\r\nDTEND:20260711T060000Z\r\nSUMMARY:Night cover'));
+  assert.ok(ics.data.includes('SUMMARY:Return keys'));
+  assert.doesNotMatch(ics.data, /Train ticket|S1257L/);
+  const csv = await request('/api/shifts.csv', { cookie });
+  assert.match(csv.headers.get('content-type'), /^text\/csv/);
+  assert.equal(csv.headers.get('content-disposition'), 'attachment; filename="ADHDone-shifts.csv"');
+  assert.ok(csv.data.includes('"Night cover",2026-07-10,22:00,2026-07-11,07:00'));
+  assert.ok(csv.data.includes('540,30,510,8.5000,"GBP",15.00,127.50'));
+  assert.doesNotMatch(csv.data, /Return keys|Train ticket|S1257L/);
+
+  await change(restored, { type: 'toggle', collection: 'reminders', id: restored.state.reminders[0].id });
+  await change(restored, { type: 'delete', collection: 'expenses', id: restored.state.expenses[0].id });
+  assert.doesNotMatch((await request('/api/calendar.ics', { cookie })).data, /Return keys/);
+  await restart();
+  const { state } = await login();
+  assert.deepEqual(state, restored.state);
+  assert.equal(state.reminders[0].done, 1);
+  assert.deepEqual(state.expenses, []);
+});

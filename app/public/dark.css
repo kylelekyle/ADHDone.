@@ -1,0 +1,35 @@
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#101718;--surface:#192223;--field:#111a1b;--ink:#f1f6f3;--muted:#acbfbd;
+  --line:#2b3839;--control-line:#354547;--soft:#203132;--accent:#92e0c1;--on-accent:#0d322a;
+  --mint:#253b35;--hover:#243435;--primary-hover:#acf3d9;--warning:#ffad92;
+  --quiet:#2c4146;--quiet-ink:#edf6f5;--quiet-hover:#385457;
+  --early:#96dfc3;--late:#f8c091;--night:#b5b2fd;--holiday:#92cbff;--ssp:#e8a9c0;
+  --shadow:0 12px 40px #030b0c66;
+}
+html[data-theme="dark"] ::selection{background:#386655;color:white}
+html[data-theme="dark"] :is(.bubble,.calbox,.chip.Home,.calc){background:var(--mint);color:var(--accent)}
+html[data-theme="dark"] .chip.Personal{background:#37314d;color:#d5bfff}
+html[data-theme="dark"] .chip.Work{background:#253b57;color:#b1d2ff}
+html[data-theme="dark"] .chip.Bills{background:#423427;color:#ffc58e}
+html[data-theme="dark"] .chip.Health{background:#482e39;color:#ffb4be}
+html[data-theme="dark"] .green,html[data-theme="dark"] .bar rect[fill="#268368"]{background:var(--early);fill:var(--early)}
+html[data-theme="dark"] .orange,html[data-theme="dark"] .bar rect[fill="#ffa467"]{background:var(--late);fill:var(--late)}
+html[data-theme="dark"] .blue,html[data-theme="dark"] .bar rect[fill="#abc0db"]{background:var(--holiday);fill:var(--holiday)}
+html[data-theme="dark"] .bar rect[fill="#e9efec"]{fill:var(--line)}
+html[data-theme="dark"] .day.current{box-shadow:inset 0 0 0 1.5px var(--accent)}
+html[data-theme="dark"] .day.selected{background:#246454;color:white}
+html[data-theme="dark"] .tabs{background:var(--field)}
+html[data-theme="dark"] .tab{color:var(--muted)}
+html[data-theme="dark"] .tab.selected{background:#2c4146;color:var(--ink)}
+html[data-theme="dark"] :is(.rangeline,.month) .icon{background:var(--soft)}
+html[data-theme="dark"] :is(.rangeline,.month) .icon:hover{background:var(--quiet-hover)}
+html[data-theme="dark"] :is(.menu,dialog){border-color:#405657;box-shadow:var(--shadow)}
+html[data-theme="dark"] dialog::backdrop{background:#020b0caa}
+html[data-theme="dark"] :is(input,select,option){background:var(--field);border-color:#516568;color:var(--ink)}
+html[data-theme="dark"] input::placeholder{color:#91aaa7;opacity:1}
+html[data-theme="dark"] .destructive{background:#a93634;color:white}
+html[data-theme="dark"] .destructive:hover{background:#bb4039}
+html[data-theme="dark"] #due{background:#342a24;border-color:#866044;color:#fff4ec;box-shadow:var(--shadow)}
+html[data-theme="dark"] #due .outline{background:#46382d;border-color:#876849}
+html[data-theme="dark"] #due .outline:hover{background:#5e4a37}

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 48">
+<title>Rainbow butterfly for ADHDone.</title>
+      <defs>
+        <linearGradient id="adOneWing" x1="0" y1="0" x2="0" y2="1">
+          <stop stop-color="#ff697a"/><stop offset=".2" stop-color="#ffa34f"/><stop offset=".39" stop-color="#ffe36a"/><stop offset=".54" stop-color="#62dfb3"/><stop offset=".75" stop-color="#46affc"/><stop offset="1" stop-color="#b180ff"/>
+        </linearGradient>
+      </defs>
+      <path id="adWing" d="M26.5 25C19 8 1-6 1 8c0 13 4 20 15 20-13 4-9 16 1 18 7 1 9-9 9.5-21" fill="url(#adOneWing)"/>
+      <use href="#adWing" transform="translate(56 0) scale(-1 1)"/>
+      <path d="M22 9q6 5 6 14v12-12q0-10 6-14" stroke="#ffcf98" stroke-linecap="round" stroke-width="2" fill="none"/>
+</svg>

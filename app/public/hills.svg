@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 220">
+<title>Moon over the hills</title>
+        <defs>
+          <linearGradient id="adsky" x2="0" y2="1">
+            <stop stop-color="#213850"/><stop offset=".51" stop-color="#725c7e"/><stop offset=".83" stop-color="#de9175"/>
+          </linearGradient>
+          <linearGradient id="adfade">
+            <stop stop-color="#1e3035"/><stop offset="1" stop-color="#1e3035" stop-opacity="0"/>
+          </linearGradient>
+          <radialGradient id="adglow">
+            <stop stop-color="#ffdabe" stop-opacity=".26"/><stop offset="1" stop-color="#ffdabe" stop-opacity="0"/>
+          </radialGradient>
+          <path id="adtree" d="M0 0l-9 22 4-2-9 17 5-2-10 20h38L9 35l5 2-9-17 4 2Z"/>
+        </defs>
+        <path fill="url(#adsky)" d="M0 0h540v220H0z"/>
+        <circle cx="385" cy="69" r="99" fill="url(#adglow)"/>
+        <circle cx="385" cy="69" r="25" fill="#ffe6bb"/>
+        <path d="M264 40h5m-2.5-2.5v5m201 2h6m-3-3v6m-158 35h5m-2.5-2.5v5" stroke="#fff9d5" stroke-linecap="round" opacity=".7"/>
+        <g fill="#fff8d3"><circle cx="329" cy="29" r="1.3"/><circle cx="292" cy="65" r="1"/><circle cx="428" cy="26" r="1.1"/><circle cx="451" cy="95" r="1.2"/><circle cx="502" cy="54" r="1.1"/></g>
+        <path fill="#5b556b" d="M0 220V110Q122 97 225 125T371 133Q463 100 540 106V220Z"/>
+        <path fill="#35485a" d="M0 220V150L111 130Q216 87 310 138T540 149V220Z"/>
+        <path fill="#284449" d="M0 220v-31Q112 117 260 160T540 87v133Z"/>
+        <path fill="#183638" d="M0 220v-54q159-50 299 12t241-31v73Z"/>
+        <g fill="#142b2e"><use href="#adtree" x="451" y="132"/><use href="#adtree" x="477" y="120"/><use href="#adtree" transform="translate(511 74)scale(1.9)"/><use href="#adtree" transform="translate(536 98)scale(1.6)"/><path d="M286 220q112-46 254-65v65Z"/></g>
+        <path fill="url(#adfade)" d="M0 0h225v220H0z"/>
+</svg>

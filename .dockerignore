@@ -1,0 +1,7 @@
+# Only application source and bundled assets belong in the build context.
+**
+!app/*.mjs
+!app/public/*.mjs
+!app/public/*.css
+!app/public/*.html
+!app/public/*.svg

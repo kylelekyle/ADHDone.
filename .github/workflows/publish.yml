@@ -1,0 +1,92 @@
+name: Test and publish ADHDone
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: adhdone-image-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Run the application tests
+        run: node --test test/*.test.mjs
+      - name: Check startup with a read-only filesystem and a fresh data volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull -t adhdone:check .
+          id=$(docker run -d --init --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --volume /home/node \
+            --env DAYMARK_PASSWORD="$(openssl rand -hex 32)" \
+            --health-interval=1s adhdone:check)
+          trap 'docker rm -fv "$id" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            if [[ $(docker inspect --format '{{.State.Health.Status}}' "$id") == healthy ]]; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$id"
+          exit 1
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set the lowercase registry name
+        id: registry
+        shell: bash
+        run: |
+          # Docker image paths cannot end with the dot in the repository name.
+          repo="${GITHUB_REPOSITORY,,}"
+          echo "image=ghcr.io/${repo%.}" >> "$GITHUB_OUTPUT"
+      # The Dockerfile only copies files into the matching architecture's Node image.
+      # It never runs target binaries, so the ARM build needs no emulation.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the Linux images to GitHub Container Registry
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          push: true
+          tags: |
+            ${{ steps.registry.outputs.image }}:latest
+            ${{ steps.registry.outputs.image }}:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.title=ADHDone.
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          annotations: |
+            index:org.opencontainers.image.description=ADHDone. Self-hosted planner for shifts and pay

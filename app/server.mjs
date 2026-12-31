@@ -1,0 +1,183 @@
+import { createServer } from 'node:http';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { changeState, defaults, collections } from './public/model.mjs';
+import { processSms, smsConfigured } from './sms.mjs';
+import { calendarIcs, shiftsCsv } from './exports.mjs';
+
+const password = process.env.DAYMARK_PASSWORD;
+if (!password || password.trim().length < 12 || password.length > 256) {
+  throw Error('Set DAYMARK_PASSWORD in planner.env to a private password of 12–256 characters and redeploy the project.');
+}
+const port = Number(process.env.PORT || 8080);
+const host = process.env.HOST || '127.0.0.1';
+const cookieFlags = 'Path=/; HttpOnly; SameSite=Strict' + (process.env.SECURE_COOKIE === 'true' ? '; Secure' : '');
+const dir = process.env.DATA_DIR || './data';
+mkdirSync(dir, {recursive:true, mode:0o700});
+const db = new DatabaseSync(join(dir, 'daymark.sqlite'));
+db.exec(`
+  PRAGMA journal_mode=WAL;
+  PRAGMA busy_timeout=5000;
+  CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY, value TEXT NOT NULL, revision INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS shifts (id TEXT PRIMARY KEY, title TEXT, series TEXT, date TEXT, start TEXT, end TEXT, rateCents INTEGER, breakMinutes INTEGER);
+  CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY, title TEXT, series TEXT, dueMs INTEGER, category TEXT, done INTEGER, sms INTEGER, smsStatus TEXT, shiftId TEXT, leadMinutes INTEGER);
+  CREATE TABLE IF NOT EXISTS expenses (id TEXT PRIMARY KEY, title TEXT, series TEXT, date TEXT, amount INTEGER);
+  CREATE INDEX IF NOT EXISTS due ON reminders(smsStatus, done, dueMs);
+  UPDATE reminders SET smsStatus='failed' WHERE smsStatus='sending';
+`);
+const shiftColumns = db.prepare('PRAGMA table_info(shifts)').all().map(c=>c.name);
+if(!shiftColumns.includes('kind')) db.exec("ALTER TABLE shifts ADD COLUMN kind TEXT DEFAULT 'work'");
+if(!shiftColumns.includes('leaveCents')) db.exec("ALTER TABLE shifts ADD COLUMN leaveCents INTEGER");
+if(!shiftColumns.includes('autoBreak')) db.exec("ALTER TABLE shifts ADD COLUMN autoBreak INTEGER DEFAULT 0");
+const fields = db.prepare('PRAGMA table_info(reminders)').all().map(c=>c.name);
+if(!fields.includes('shiftId')) db.exec('ALTER TABLE reminders ADD COLUMN shiftId TEXT');
+if(!fields.includes('leadMinutes')) db.exec('ALTER TABLE reminders ADD COLUMN leadMinutes INTEGER');
+if(!fields.includes('note')) db.exec("ALTER TABLE reminders ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+db.prepare('INSERT OR IGNORE INTO profile VALUES (1, ?, 0)').run(JSON.stringify(defaults));
+const tables = {};
+for (const name of collections) {
+  const columns = db.prepare('PRAGMA table_info(' + name + ')').all().map(c=>c.name);
+  tables[name] = {
+    list:db.prepare('SELECT * FROM ' + name),
+    del:db.prepare('DELETE FROM ' + name + ' WHERE id=?'),
+    put:db.prepare('INSERT OR REPLACE INTO ' + name + ' VALUES (' + columns.map(()=>'?').join(',') + ')'),
+    columns
+  };
+}
+function readState() {
+  const {value, revision} = db.prepare('SELECT * FROM profile WHERE id=1').get();
+  const state = {settings:{...defaults, ...JSON.parse(value)}, revision, push:smsConfigured()};
+  for (const name of collections) state[name] = tables[name].list.all();
+  return state;
+}
+
+function write(command) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const before = readState();
+    if(command.revision !== before.revision) throw new HttpError(409,'Your planner changed on another device. Refresh and try again.');
+    const after = changeState(before, command, randomUUID);
+    for (const key of collections) {
+      if (before[key] === after[key]) continue;
+      const {del, put, columns} = tables[key];
+      const unchanged = new Set(before[key]);
+      const keep = new Set(after[key].map(r=>r.id));
+      for (const row of before[key]) if (!keep.has(row.id)) del.run(row.id);
+      for (const row of after[key]) if (!unchanged.has(row)) put.run(...columns.map(c=>row[c] ?? null));
+    }
+    db.prepare('UPDATE profile SET value=?, revision=revision+1 WHERE id=1').run(JSON.stringify(after.settings));
+    db.exec('COMMIT');
+    return {...after,revision:before.revision+1};
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status=status; }
+}
+const sessions = new Map();
+const attempts = new Map();
+const hash = input => createHash('sha256').update(input).digest();
+const staticFiles = new Map();
+for (const name of ['index.html','app.mjs','model.mjs','tax.mjs','pay.mjs','style.css','dark.css','hills.svg','mark.svg']) {
+  const type = ({html:'text/html',css:'text/css',mjs:'text/javascript',svg:'image/svg+xml'})[name.split('.').pop()];
+  staticFiles.set(name==='index.html'?'/':'/'+name, {body:readFileSync(new URL('./public/'+name, import.meta.url)),type});
+}
+async function body(req) {
+  if (req.headers['x-daymark'] !== '1' || req.headers['content-type']?.split(';')[0] !== 'application/json' ||
+      (req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site']))) {
+    throw new HttpError(403,'Use the planner to make changes.');
+  }
+  let raw='';
+  req.setEncoding('utf8');
+  for await (const chunk of req) {
+    raw+=chunk;
+    if(raw.length>8192) throw new HttpError(413,'Request is too large.');
+  }
+  try {
+    const data = JSON.parse(raw);
+    if (data && typeof data==='object' && !Array.isArray(data)) return data;
+  } catch {}
+  throw new HttpError(400,'Invalid request.');
+}
+const app = createServer(async (req,res)=>{
+  res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Cache-Control','no-store');
+  const send = (status, data, mime='application/json')=>{
+    res.writeHead(status,{'Content-Type': mime+'; charset=utf-8'});
+    res.end(mime==='application/json'?JSON.stringify(data):data);
+  };
+  try {
+    const path=req.url.split('?')[0];
+    const isGet=req.method==='GET';
+    if(isGet && path==='/health') return send(200,{ok:true});
+    if(isGet && staticFiles.has(path)){
+      const {body:contents,type}=staticFiles.get(path);
+      return send(200,contents,type);
+    }
+    const token = req.headers.cookie?.match(/(?:^|;\s*)daymark=([0-9a-f]{64})(?:;|$)/)?.[1];
+    if(req.method==='POST' && path==='/api/login'){
+      const input=await body(req);
+      const ip=req.socket.remoteAddress;
+      const now=Date.now();
+      const box=attempts.get(ip) || {count:0,expires:now+300000};
+      if(box.count>=10 && box.expires>now) throw new HttpError(429,'Too many attempts. Try again in five minutes.');
+      if(typeof input.password!=='string' || !timingSafeEqual(hash(input.password),hash(password))){
+        attempts.set(ip,box.expires<=now?{count:1,expires:now+300000}:{...box,count:box.count+1});
+        throw new HttpError(401,'Check your planner password.');
+      }
+      attempts.delete(ip);
+      const sid=randomBytes(32).toString('hex');
+      const seconds=7*86400;
+      sessions.delete(token);
+      if(sessions.size>=100) sessions.delete(sessions.keys().next().value);
+      sessions.set(sid,now+seconds*1000);
+      res.setHeader('Set-Cookie','daymark='+sid+'; Max-Age='+seconds+'; '+cookieFlags);
+      return send(200,readState());
+    }
+    if(!(sessions.get(token)>Date.now())) throw new HttpError(401,'Sign in to your planner.');
+    if(isGet && path==='/api/state') return send(200,readState());
+    if(isGet && ['/api/calendar.ics','/api/shifts.csv'].includes(path)) {
+      const calendar=path.endsWith('ics');
+      res.setHeader('Content-Disposition','attachment; filename="ADHDone-'+path.slice(5)+'"');
+      return send(200,(calendar?calendarIcs:shiftsCsv)(readState()),calendar?'text/calendar':'text/csv');
+    }
+    if(req.method==='POST' && path==='/api/logout') {
+      await body(req);
+      sessions.delete(token);
+      res.setHeader('Set-Cookie','daymark=; Max-Age=0; '+cookieFlags);
+      return send(200,{ok:true});
+    }
+    if(req.method==='POST' && path==='/api/change') {
+      const input=await body(req);
+      if(!(sessions.get(token)>Date.now())) throw new HttpError(401,'Sign in again.');
+      if(['save','settings','week','payDates'].includes(input.type) && (!input.data || typeof input.data!=='object')) throw new HttpError(400,'Missing fields.');
+      return send(200,write(input));
+    }
+    throw new HttpError(404,'Page not found.');
+  } catch(e) {
+    if(e instanceof RangeError || e instanceof HttpError) return send(e.status||400,{error:e.message});
+    console.error('Request failed',e.name,e.code);
+    return send(500,{error:'Could not access your planner. Check the server and retry.'});
+  }
+});
+function tick() {
+  for (const [id,exp] of sessions) if(exp<=Date.now()) sessions.delete(id);
+  for (const [ip,box] of attempts) if(box.expires<=Date.now()) attempts.delete(ip);
+  processSms(db).catch(()=>console.error('Could not process phone alerts.'));
+}
+const interval=setInterval(tick,15000);
+app.listen(port,host,()=>{
+  console.log('ADHDone. · Listening on '+host+':'+app.address().port);
+  tick();
+});
+for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>{
+  clearInterval(interval);
+  app.close(()=>{db.close(); process.exit(0);});
+});

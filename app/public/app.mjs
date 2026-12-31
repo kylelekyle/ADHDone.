@@ -1,0 +1,1092 @@
+import { addDays, dateInZone, timeInZone, wallTime, calculateShift, suggestedBreak } from './pay.mjs';
+import { taxCodes, niCategories, periodOffset, payPeriodForMonth } from './tax.mjs';
+import { defaults, groups, cycles, freshState, changeState, finances, reminderClock, monthPay, dailySSP, workDay, periodFor } from './model.mjs';
+
+const savedTheme=()=>{try{return localStorage.getItem('adhdone-theme')}catch{return null}};
+function setTheme(theme,save=false) {
+  document.documentElement.classList.add('changing-theme');
+  document.documentElement.dataset.theme=theme;
+  requestAnimationFrame(()=>requestAnimationFrame(()=>document.documentElement.classList.remove('changing-theme')));
+  document.querySelector('meta[name="theme-color"]').content=theme==='dark'?'#101718':'#f6f9f7';
+  if(save)try{localStorage.setItem('adhdone-theme',theme)}catch{}
+}
+setTheme(savedTheme()==='light'?'light':'dark');
+const preview = Boolean(globalThis.daymarkPreview);
+let state, page='today', calendarDay, offset=0, filter='open', busy=false, noticeTimer, lastRenderMinute;
+const root=document.getElementById('root'), pop=document.getElementById('pop'), notice=document.getElementById('notice');
+let shownWeek, recentDone, selectedPreset='night', rotaChanges={}, undoSteps=[];
+const checkedToday=new Set();
+const dirtyRota=()=>Object.keys(rotaChanges).length>0;
+const due=document.getElementById('due'), dismissed=new Set();
+function checkDue() {
+  if(!state||document.hidden||pop.open){due.hidden=true;return}
+  const now=Date.now();
+  const item=openItems().find(r=>r.dueMs<=now && now-r.dueMs<3600000 && !dismissed.has(r.id+'-'+r.dueMs));
+  if(!item || (page==='today'&&root.querySelector('.hero')?.dataset.reminder===item.id)){due.hidden=true;due.replaceChildren();return}
+  const key=item.id+'-'+item.dueMs;
+  if(!due.hidden&&due.dataset.key===key&&due.dataset.title===item.title)return;
+  due.dataset.key=key;
+  due.dataset.title=item.title;
+  due.hidden=false;
+  due.innerHTML=`<div class="cardtop"><div class="eyebrow">${ico('bell',17)}Due at ${clock(item.dueMs)}</div>${click('hideAlert',ico('close',18),'icon','Dismiss alert')}</div>
+    <strong>${esc(item.title)}</strong><div class="actions">${click('toggle:'+item.id,ico('check',16)+'Done','btn primary')}${click('snooze:'+item.id,'Snooze 10 min','btn outline')}</div>`;
+}
+const icons={
+ sun:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 1v2m0 18v2M1 12h2m18 0h2M4.2 4.2l1.4 1.4m12.8 12.8 1.4 1.4m0-15.6-1.4 1.4M5.6 18.4l-1.4 1.4',
+ home:'M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
+ calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM7 3v4m10-4v4M3 10h18M8 14h1m3 0h1m3 0h1M8 17h1m3 0h1',
+ clock:'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0ZM12 6v6l4 2',
+ bell:'M5 10a7 7 0 0 1 14 0q0 5 2 6v1H3v-1q2-1 2-6ZM10 20q2 3 4 0',
+ wallet:'M20 9V6q0-2-2-2H5a2 2 0 0 0 0 4h14q2 0 2 2v8q0 2-2 2H5q-2 0-2-2V6m18 6h-5a2 2 0 0 0 0 4h5',
+ settings:'m10 2-1 3-2 1-3-.2-2 4L4 12l-2 2.2 2 4 3-.2 2 1 1 3h4l1-3 2-1 3 .2 2-4-2-2.2 2-2.2-2-4-3 .2-2-1-1-3ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z',
+ bag:'M9 7V5q0-2 2-2h2q2 0 2 2v2M5 7h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V9q0-2 2-2ZM3 12q9 4 18 0m-9 1v3',
+ plus:'M12 5v14M5 12h14',right:'m9 6 6 6-6 6',left:'m15 6-6 6 6 6',down:'m6 9 6 6 6-6',
+ arrow:'M4 12h16m-6-6 6 6-6 6',close:'m6 6 12 12M6 18 18 6',check:'m4 12 5 5L20 6',
+ logout:'M10 4H5a2 2 0 0 0-2 2v12q0 2 2 2h5m-1-8h12m-6-6 6 6-6 6',
+ trash:'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15m-9 4v7m4-7v7',
+ lock:'M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2Zm1 0V7a5 5 0 0 1 10 0v3m-5 4v3',
+ download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+ phone:'M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2Zm4 16h2',
+ repeat:'M4 11V9q0-3 3-3h12m-4-4 4 4-4 4m5 3v2q0 3-3 3H5m4-4-4 4 4 4',
+ moon:'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z',
+ info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 4v-5m0-3h.01',
+ edit:'m4 15 12-12 5 5-12 12-6 1Zm9-9 5 5',
+ list:'m3 6 2 2 3-4m3 2h10M3 13l2 2 3-4m3 2h10M3 20h5m3 0h10',
+};
+const ico=(name,size=20)=>`<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const themeButton=(label=false)=>{
+  const dark=document.documentElement.dataset.theme==='dark';
+  const text=dark?'Light mode':'Dark mode';
+  return click('theme',ico(dark?'sun':'moon',19)+(label?text:''),label?'navitem themefull':'icon themeicon',text);
+};
+const labels={today:'Today',calendar:'Calendar',shifts:'Rota',money:'Money',reminders:'Reminders',settings:'Settings'};
+const kinds={shifts:'shift',reminders:'reminder',expenses:'expense'};
+const navIcons={today:'home',calendar:'calendar',shifts:'bag',money:'wallet',reminders:'bell',settings:'settings'};
+const nowDay=()=>dateInZone(Date.now(),state.settings.zone);
+const clock=ms=>timeInZone(ms,state.settings.zone);
+const money=amount=>new Intl.NumberFormat('en-GB',{style:'currency',currency:'GBP'}).format(amount/100);
+const hours=min=>[min>=60?Math.floor(min/60)+'h':'',min%60 || !min?min%60+'m':''].filter(Boolean).join(' ');
+const pretty=(day,fmt={day:'numeric',month:'short'})=>new Date(day+'T12:00:00Z').toLocaleDateString('en-GB',{...fmt,timeZone:'UTC'});
+const dayName=day=>day===nowDay()?'Today':day===addDays(nowDay(),1)?'Tomorrow':pretty(day,{weekday:'short',day:'numeric',month:'short',...(day.slice(0,4)!==nowDay().slice(0,4)?{year:'numeric'}:{})});
+const days=(start,count)=>Array.from({length:count},(_,i)=>addDays(start,i));
+const monday=date=>addDays(date,-((new Date(date).getUTCDay()+6)%7));
+const dated=r=>reminderClock(r,state.settings);
+const byTime=(a,b)=>a.dueMs-b.dueMs;
+const byDate=(a,b)=>a.date.localeCompare(b.date)||(a.start||'').localeCompare(b.start||'');
+const openItems=()=>state.reminders.filter(r=>!r.done).sort(byTime);
+const click=(action,body,classes='btn',title='')=>`<button type="button" data-act="${esc(action)}" class="${classes}" ${title?'aria-label="'+esc(title)+'" title="'+esc(title)+'"':''}>${body}</button>`;
+const addBtn=(kind,text,date)=>click('new:'+kind+(date?':'+date:''),ico('plus',18)+text,'btn primary');
+const jump=(to,text='View all')=>click('nav:'+to,text+ico('arrow',16),'link');
+const mark=()=>`<div class="brand"><img src="./mark.svg" width="35" height="32" alt="">ADHDone.</div>`;
+const opts=(pairs,value)=>pairs.map(([v,name])=>`<option value="${esc(v)}" ${v===value?'selected':''}>${esc(name)}</option>`).join('');
+function navButton(key){
+  const utility=['reminders','settings','calendar'].includes(key);
+  const badge=key==='reminders'&&openItems().some(r=>r.dueMs<=Date.now());
+  return `<button type="button" class="navitem${utility?' utility':''}${badge?' pending':''}" data-act="nav:${key}"
+    ${page===key?'aria-current="page"':''} ${utility?'aria-label="'+labels[key]+'" title="'+labels[key]+'"':''}>${utility?ico(navIcons[key],19):labels[key]}</button>`;
+}
+function addMenu(){
+  return `<div class="addwrap">
+    <button type="button" class="btn quiet addnew" data-act="menu" aria-expanded="false" aria-controls="newactions" aria-label="Add new">${ico('plus',18)}<span>Add new</span></button>
+    <div class="menu" id="newactions" hidden>${click('new:reminders',ico('bell')+'Add a reminder','menuitem')}
+    ${click('new:shifts',ico('bag')+'Add a shift','menuitem')}${click('week:'+nowDay(),ico('calendar')+'Add a week','menuitem')}
+    ${click('new:expenses',ico('wallet')+'Add an expense','menuitem')}</div></div>`;
+}
+function showMenu(visible){
+  const menu=root.querySelector('.menu');
+  if(!menu)return;
+  menu.hidden=!visible;
+  root.querySelector('.addnew').setAttribute('aria-expanded',String(visible));
+}
+function toast(text) {
+  clearTimeout(noticeTimer);
+  notice.textContent=text;
+  noticeTimer=setTimeout(()=>notice.textContent='',3500);
+}
+function shell(){
+  if(!state)return;
+  const s=state.settings, today=nowDay(), time=clock(Date.now());
+  const openPanels=[...root.querySelectorAll('details[open][id]')].map(d=>d.id);
+  lastRenderMinute=Math.floor(Date.now()/60000);
+  document.title=labels[page]+(preview?' preview':'')+' · ADHDone.';
+  const hour=Number(time.slice(0,2));
+  const greeting='Good '+(hour<12?'morning':hour<18?'afternoon':'evening')+(s.name?', '+esc(s.name):'');
+  const titles={today:greeting,shifts:'Weekly rota',money:'Estimated pay'};
+  const heads={today:pretty(today,{weekday:'long',day:'numeric',month:'long'})+' · '+time,
+    calendar:'Shifts and reminders in one place',money:(s.cycle==='payday'?'By payday':'By calendar month')+(preview?' · Sample figures':''),
+    shifts:rotaDateLabel(),reminders:'Things to remember',settings:'Personal details, pay and notifications'};
+  const action=page==='money'?click('nav:shifts','Edit rota','btn quiet'):
+    page==='shifts'?weekControls():page==='today'?addMenu():'';
+  root.innerHTML=`<div class="top"><div class="topbar">
+   ${mark()}<nav aria-label="Planner">${['today','shifts','money'].map(navButton).join('')}</nav>
+   <div class="utilities">${['calendar','reminders','settings'].map(navButton).join('')}</div>
+   </div></div>
+   <main class="inner">
+   <header><div><h1>${titles[page]||labels[page]}</h1><div class="subtitle">${heads[page]}</div></div>${action}</header>
+   ${({today:dashboard,shifts:shiftPage,money:moneyPage,calendar:calendarPage,settings:settingsPage,reminders:reminderPage})[page]()}
+   ${preview?'<footer>Sample planner · Changes reset when you reload</footer>':''}
+   </main>`;
+  for(const id of openPanels){const panel=document.getElementById(id);if(panel)panel.open=true;}
+  if(page==='settings')sspHint(root.querySelector('#settings'));
+  checkDue();
+}
+
+// Merge the real schedule into one timeline, including a shift continuing after midnight.
+function agenda(){
+  const now=Date.now(), today=nowDay(), yesterday=addDays(today,-1);
+  const entries=state.reminders.filter(r=>!r.done||r.id===recentDone||checkedToday.has(r.id)).map(r=>({
+    r, date:dated(r).date, at:r.dueMs, time:clock(r.dueMs)
+  }));
+  for(const shift of state.shifts.filter(s=>s.date>=yesterday&&workDay(s))){
+    const t=calculateShift(shift,state.settings);
+    if(t.endMs>now)entries.push({shift,t,date:shift.date,at:t.startMs,time:shift.start});
+  }
+  entries.sort((a,b)=>a.at-b.at);
+  const open=entries.filter(e=>!e.r?.done);
+  const lead=entries.find(e=>e.r?.done&&e.r.id===recentDone)
+    ||open.find(e=>e.r&&e.at<=now&&e.at>now-3600000)
+    ||open.find(e=>e.at>=now&&e.date===today)
+    ||open.find(e=>e.shift&&e.at<now)
+    ||open.find(e=>e.at>=now)
+    ||open.find(e=>e.r);
+  return {lead,rest:entries.filter(e=>e!==lead)};
+}
+function timeLabel(e){
+  const minutes=Math.floor(e.at/60000)-Math.floor(Date.now()/60000);
+  const date=e.date===nowDay()?'':dayName(e.date)+' · ';
+  if(e.shift&&minutes<=0)return 'On shift · Until '+e.shift.end;
+  if(minutes<0)return date+e.time+' · Overdue';
+  if(!minutes)return e.time+' · Now';
+  const distance=minutes<60?minutes+' min':hours(minutes);
+  return date+e.time+(minutes<=1440?' · In '+distance:'');
+}
+function nextCard(e){
+  let tag,title,meta,actions;
+  if(!e){
+    const setup=!state.settings.configured;
+    tag='Today';
+    title=setup?'Set up ADHDone.':'Your day is open';
+    meta=setup?'Save your tax code, hourly rate and break once.':'Add a reminder or plan your next shift.';
+    actions=setup?click('nav:settings','Set up pay'+ico('arrow',16),'btn primary')+click('new:reminders','Add reminder','btn quiet'):
+      addBtn('reminders','Add reminder')+click('nav:shifts','Plan week','btn quiet');
+  }else if(e.r){
+    const r=e.r;
+    const snoozed=state.settings.lastSnooze?.id===r.id&&r.dueMs>Date.now();
+    tag=r.done?'Completed':timeLabel(e);
+    title=click('edit:reminders:'+r.id,esc(r.title),'heroedit','Edit '+r.title);
+    meta=esc(r.note||r.category+' reminder');
+    actions=r.done?click('toggle:'+r.id,'Undo','btn quiet')+click('next','Next'+ico('arrow',16),'btn primary'):
+      click('toggle:'+r.id,ico('check',16)+'Done','btn primary')+
+      (snoozed?click('unsnooze:'+r.id,'Undo snooze','btn quiet'):click('snooze:'+r.id,'Snooze 10 min','btn quiet'));
+  }else{
+    const {shift,t}=e;
+    tag=timeLabel(e);title=esc(shift.title);
+    meta=shift.start+'–'+shift.end+(t.overnight?' (+1 day)':'')+' · '+hours(t.paidMinutes)+' paid · '+money(t.grossCents)+' gross';
+    actions=click('edit:shifts:'+shift.id,'View shift','btn primary')+click('new:reminders','Add reminder','btn quiet');
+  }
+  return `<section class="hero" data-reminder="${e?.r?.id||''}"><div class="eyebrow">${tag}</div>
+    <h2>${title}</h2><p>${meta}</p><div class="actions">${actions}</div></section>`;
+}
+function agendaRow(e){
+  const {r,shift,t}=e;
+  const title=r?r.title:shift.title+' · until '+shift.end;
+  const action=r?'edit:reminders:'+r.id:'edit:shifts:'+shift.id;
+  const later=e.date>nowDay();
+  const detail=shift?hours(t.paidMinutes)+' paid · '+money(t.grossCents)+' gross':'';
+  const caption=[later?dayName(e.date):'',detail].filter(Boolean).join(' · ');
+  return `<div class="row agenda${r?.done?' complete':''}">
+    <span class="clock">${e.at<Date.now()&&shift?'Now':e.time}</span>
+    <button type="button" data-act="${action}" class="rowtext">${esc(title)}${caption?' <small>'+caption+'</small>':''}</button>
+    ${r?click('toggle:'+r.id,r.done?ico('check',15):'','tick',(r.done?'Reopen ':'Complete ')+title):click('rotaDate:'+shift.date,ico('arrow',16),'icon link','Open rota')}
+    </div>`;
+}
+function laterCard(rest,lead){
+  const now=Date.now(), today=nowDay();
+  const past=rest.filter(e=>e.r&&!e.r.done&&e.at<now);
+  const future=rest.filter(e=>!e.r||e.r.done||e.at>=now);
+  const remaining=future.filter(e=>e.date<=today);
+  const next=remaining.length?remaining:future;
+  const heading=remaining.some(e=>e.date<=today&&e.at<now)?'Today':remaining.length?'Later today':'Coming up';
+  return `<section class="card remcard"><div class="cardtop"><h2>${heading}</h2>${next.length>4?jump('calendar','Calendar'):''}</div>
+  ${past.length?click('nav:reminders',past.length+' overdue'+ico('arrow',15),'link late'):''}
+  ${next.length?next.slice(0,4).map(agendaRow).join(''):'<p class="free">Nothing else planned.</p>'+(lead?.r?click('new:reminders',ico('plus',16)+'Add reminder','link'):click('nav:calendar',ico('calendar',16)+'Open calendar','link'))}
+  </section>`;
+}
+function symbols(date) {
+  const work=state.shifts.some(s=>workDay(s)&&(s.date===date || (s.date===addDays(date,-1)&&s.end<s.start&&s.end!=='00:00')));
+  const leave=state.shifts.some(s=>!workDay(s)&&s.date===date);
+  const reminder=state.reminders.some(r=>!r.done&&dated(r).date===date);
+  return `<span class="dots">${work?'<i class="dot green" title="Shift"></i>':''}${leave?'<i class="dot blue" title="Leave"></i>':''}${reminder?'<i class="dot orange" title="Reminder"></i>':''}</span>`;
+}
+function reminderRow(item,compact=false){
+  const {date,time}=dated(item);
+  const late=!item.done && item.dueMs<Date.now();
+  const status={sent:'Sent to ntfy',pending:state.push?'Phone alert set':'Phone disconnected',missed:'Phone alert missed',failed:'Phone alert failed',sending:'Sending alert'};
+  const showError=['missed','failed'].includes(item.smsStatus)||(!state.push&&item.smsStatus==='pending');
+  return `<div class="row reminder ${item.done?'complete':''}">
+   ${click('toggle:'+item.id,item.done?ico('check',15):'','tick',item.done?'Reopen '+item.title:'Complete '+item.title)}
+   <button type="button" class="rowbody" data-act="edit:reminders:${item.id}">
+    <span class="rowtext"><strong>${esc(item.title)}</strong>${item.note?`<small>${esc(item.note)}</small>`:''}
+     <small class="${late?'late':''}">${late?'Overdue · ':''}${dayName(date)}, ${time}${item.series?ico('repeat',14):''}${item.sms?ico('phone',14):''}</small>
+     ${item.sms&&(!compact||showError)&&!item.done?`<small class="${showError?'late':''}">${status[item.smsStatus]}</small>`:''}</span>
+    <span class="chip ${item.category}">${item.category}</span>
+   </button>${!compact&&state.settings.lastSnooze?.id===item.id&&item.dueMs>Date.now()?click('unsnooze:'+item.id,'Undo snooze','btn mini'):!compact&&late?click('snooze:'+item.id,'+10 min','btn mini','Snooze for 10 minutes'):''}</div>`;
+}
+function emptyBlock(icon,title,sub){
+  return `<div class="empty"><span class="bubble">${ico(icon,23)}</span><strong>${title}</strong><p>${sub}</p></div>`;
+}
+function payCard(fin,full=false){
+  const {grossCents:g,taxCents:t,niCents:n,netCents:net}=fin;
+  const name=state.settings.cycle==='monthly'?'This month’s pay':state.settings.cycle==='weekly'?'This week’s pay':'This pay period';
+  const stat=(key,value,colour)=>`<div class="stat">${colour?'<i class="dot '+colour+'"></i>':''}<span>${key}</span><strong>${value}</strong></div>`;
+  const width=v=>g?v/g*100:0;
+  return `<section class="card paycard">
+  <div class="cardtop"><h2>${full?'Pay breakdown':name}</h2>${full?click('nav:settings',esc(state.settings.taxCode)+ico('edit',15),'link','Edit pay settings'):jump('money','Details')}</div>
+  <p class="faint">Estimated take-home</p><div class="total">${money(net)}</div>
+  <svg class="bar" width="100%" height="10" aria-hidden="true"><rect width="100%" height="10" fill="${g?'#abc0db':'#e9efec'}"/><rect width="${width(net+t)}%" height="10" fill="#ffa467"/><rect width="${width(net)}%" height="10" fill="#268368"/></svg>
+  ${stat('Gross pay',money(g),'green')}${stat('Income tax',(t?'−':'')+money(t),'orange')}${stat('National Insurance',(n?'−':'')+money(n),'blue')}
+  ${full?`<div class="totalrow">${fin.holiday||fin.ssp?stat('Work pay',money(g-fin.holiday-fin.ssp)):''}${fin.holiday?stat('Holiday pay',money(fin.holiday)):''}${fin.ssp?stat('Statutory sick pay',money(fin.ssp)):''}${stat('Paid work',hours(fin.minutes))}${stat('Unpaid breaks',hours(fin.breaks))}</div>`:''}
+  </section>`;
+}
+function payMonths(){
+  return [monthPay(state,nowDay()),monthPay(state,nowDay(),1)];
+}
+function monthsCard(){
+  return `<section class="card months"><div class="cardtop"><h2>Take-home pay</h2>${jump('money','Details')}</div>
+  ${payMonths().map((m,i)=>`<div class="row monthpay"><div class="rowtext">${i?'Next month':'This month'}<small>${m.payDate?'Payday '+pretty(m.payDate):pretty(m.first,{month:'long'})} · ${m.count?'estimate':'no entries'}</small></div>
+  <span class="amt">${money(m.netCents)}</span></div>`).join('')}</section>`;
+}
+function dashboard(){
+  const {lead,rest}=agenda();
+  return nextCard(lead)+`<div class="columns todaycards">${laterCard(rest,lead)}${monthsCard()}</div>`;
+}
+function reminderPage(){
+  const items=state.reminders.filter(r=>filter==='done'?r.done:!r.done&&(filter==='open'||dated(r).date===nowDay())).sort(byTime);
+  if(filter==='done')items.reverse();
+  return `<section class="card"><div class="cardtop wrap"><div class="tabs">${[['open','Open'],['today','Today'],['done','Done']].map(([k,t])=>click('filter:'+k,t,'tab'+(k===filter?' selected':''))).join('')}</div>${addBtn('reminders','Add reminder')}</div>
+  ${items.length?items.map(r=>reminderRow(r)).join(''):emptyBlock('check','Nothing here',filter==='done'?'Completed reminders will appear here.':'No reminders to show.')}
+  </section>${click('nav:settings',ico('phone',17)+(state.push?'Phone alerts configured':'Set up phone alerts')+ico('right',15),'link under')}`;
+}
+function rangeBar(fin){
+  const s=state.settings;
+  const text=s.cycle==='monthly'&&s.monthStart===1?pretty(fin.first,{month:'long',year:'numeric'}):pretty(fin.first)+' – '+pretty(fin.last,{day:'numeric',month:'short',year:'numeric'});
+  return `<div class="rangeline">${click('period:-1',ico('left'),'icon','Previous pay period')}<h2>${text}</h2>${click('period:1',ico('right'),'icon','Next pay period')}${offset?click('period:0','Current','link'):''}</div>`;
+}
+function shiftRow(s){
+  const t=calculateShift(s,state.settings);
+  if(!workDay(s))return `<button type="button" class="row shift leave" data-act="edit:shifts:${s.id}">
+    <span class="calbox"><small>${pretty(s.date,{month:'short'})}</small><b>${+s.date.slice(8)}</b></span>
+    <span class="rowtext"><strong>${esc(s.title)}</strong><small>${s.kind==='holiday'?'Annual leave':'Sick leave'}</small></span>
+    <span class="rowtext end"><strong>${money(t.grossCents)}</strong><small>Day rate</small></span>${ico('right',17)}</button>`;
+  return `<button type="button" class="row shift" data-act="edit:shifts:${s.id}">
+    <span class="calbox"><small>${pretty(s.date,{month:'short'})}</small><b>${+s.date.slice(8)}</b></span>
+    <span class="rowtext"><strong>${esc(s.title)}</strong><small>${s.start} – ${s.end}${t.overnight?' (+1 day) '+ico('moon',13):''}${s.series?ico('repeat',14):''}</small></span>
+    <span class="rowtext secondary"><strong>${money(s.rateCents)}/hr</strong><small>${s.breakMinutes} min break</small></span>
+    <span class="rowtext end"><strong>${money(t.grossCents)}</strong><small>${hours(t.paidMinutes)} paid</small></span>${ico('right',17)}</button>`;
+}
+function periodDate(fin){return offset?fin.first:nowDay();}
+function download(kind){
+  return `<a href="/api/${kind==='shifts'?'shifts.csv':'calendar.ics'}" class="link under" ${preview?'data-act="sampleexport"':''}>${ico('download',16)}${kind==='shifts'?'All shifts (CSV)':'Calendar (ICS)'}</a>`;
+}
+const presetNames={early:'Early',late:'Late',night:'Night',holiday:'Holiday',ssp:'SSP',off:'Off',clear:'Clear'};
+const patterns={early:{start:'06:00',end:'14:00'},late:{start:'14:00',end:'22:00'},night:{start:'22:00',end:'06:00'}};
+const patternFor=k=>state.settings.presets?.[k]||patterns[k];
+const weekStart=()=>shownWeek||monday(nowDay());
+const rotaDay=()=>weekStart()===monday(nowDay())?nowDay():weekStart();
+function rotaDateLabel(){
+  const first=weekStart(),last=addDays(first,6);
+  const start=first.slice(0,7)===last.slice(0,7)?+first.slice(8):pretty(first,{day:'numeric',month:'short',...(last.slice(0,4)!==first.slice(0,4)?{year:'numeric'}:{})});
+  return `<label class="datejump">${start} – ${pretty(last,{day:'numeric',month:'long',year:'numeric'})} ${ico('down',14)}
+    ${input('rotajump',rotaDay(),'aria-label="Choose a week" min="2000-01-03" max="2099-12-27"','date')}</label>`;
+}
+function weekControls(){
+  return `<div class="actions weeknav">${click('rotaStep:-1',ico('left',18),'icon outline','Previous week')}
+    ${weekStart()!==monday(nowDay())?click('rotaStep:0','This week','link'):''}
+    ${click('rotaStep:1',ico('right',18),'icon outline','Next week')}</div>`;
+}
+function entryFromPreset(key,date){
+  const saved=state.shifts.filter(s=>s.date===date);
+  if(saved.length>1)throw new RangeError('This day has multiple shifts. Edit them separately in the shift log.');
+  const row={date,id:saved[0]?.id};
+  if(key==='clear'||key==='off')return {...row,off:key==='off'};
+  if(!patterns[key])return {...row,kind:key,title:typeNames[key],leaveCents:state.settings[key+'Cents']};
+  const {start,end,rateCents}=patternFor(key);
+  const work={...row,title:presetNames[key]+' shift',kind:'work',start,end,
+    autoBreak:true,rateCents:rateCents??(state.settings.rateCents||null)};
+  return {...work,breakMinutes:suggestedBreak(work,state.settings)};
+}
+function presetInfo(key){
+  if(key==='off')return 'Day off';
+  if(key==='clear')return 'Clear a day from your rota';
+  const editable=click('presetEdit',ico('edit',14)+'Edit preset','link');
+  const leave=state.settings[key+'Cents'];
+  let text;
+  if(!patterns[key])text=(key==='ssp'?'Sick leave':'Paid leave')+' · '+(leave==null?'Set a day rate':money(leave)+' per day');
+  else{
+    const {start,end,rateCents}=patternFor(key);
+    const shift={date:weekStart(),start,end,rateCents:rateCents??(state.settings.rateCents||null)};
+    try{
+      shift.breakMinutes=suggestedBreak(shift,state.settings);
+      text=start+'–'+end+' · '+shift.breakMinutes+' min break · '+(shift.rateCents===null?'Set an hourly rate':money(calculateShift(shift,state.settings).grossCents)+' gross');
+    }catch(e){text=esc(e.message);}
+  }
+  return `<span>${text}</span>${editable}`;
+}
+function presetEditor(){
+  const key=selectedPreset, pattern=patternFor(key);
+  const rate=state.settings.rateCents;
+  const body=pattern?
+    field('Start time',input('start',pattern.start,'required','time'))+field('End time',input('end',pattern.end,'required','time'))+
+    field('Hourly rate (£)',amount('rate',poundField(pattern.rateCents),!rate),'wide'):
+    field(typeLabel(key)+' per day (£)',amount('leave',poundField(state.settings[key+'Cents'])),'wide');
+  pop.innerHTML=`<form id="presetform">${dialogHead(presetNames[key]+' preset')}
+    <div class="fields">${body}</div><p class="hint">${pattern?(rate?'Leave the rate blank to use your usual '+money(rate)+'/hr. ':'')+'Breaks follow your shift defaults.':'This updates your daily rate in Settings.'} Changes apply the next time you use this preset.</p>
+    ${formError}<div class="dialogfoot"><span></span>${click('close','Cancel','btn plain')}${saveBtn('Save preset')}</div></form>`;
+  pop.showModal();
+}
+function presetKey(shift){
+  if(!workDay(shift))return shift.kind;
+  return Object.keys(patterns).find(k=>patternFor(k).start===shift.start&&patternFor(k).end===shift.end)||'work';
+}
+function rotaGrid(){
+  let gross=0,minutes=0,count=0,leave=0;
+  const cells=days(weekStart(),7).map(date=>{
+    const change=rotaChanges[date];
+    const rows=change?(change.off===undefined?[change]:[]):state.shifts.filter(s=>s.date===date);
+    const off=change?change.off:state.settings.offDates?.includes(date);
+    const key=rows.length>1?'multi':rows.length?presetKey(rows[0]):off?'off':'clear';
+    const label=key==='multi'?rows.length+' shifts':key==='work'?rows[0].title:key==='clear'?'Empty':presetNames[key];
+    let dayGross=0;
+    for(const row of rows){
+      const t=calculateShift(row,state.settings);
+      dayGross+=t.grossCents;
+      minutes+=t.paidMinutes;
+      workDay(row)?count++:leave++;
+    }
+    gross+=dayGross;
+    const info=rows.map(r=>r.title+(workDay(r)?' '+r.start+'–'+r.end:'')).join(', ')||label;
+    const desc=pretty(date,{weekday:'long',day:'numeric',month:'long'})+', '+info+'. Apply '+presetNames[selectedPreset];
+    return click('slot:'+date,`<small>${pretty(date,{weekday:'short'})}</small><strong>${+date.slice(8)}</strong><span class="shiftname">${esc(label)}</span><small>${rows.length?money(dayGross):'—'}</small>`,
+      'slot p-'+key+(change?' changed':''),desc);
+  });
+  return `<div class="slots">${cells.join('')}</div>
+    <div class="weekTotal" aria-live="polite">
+    <div><small>Paid work</small><b>${hours(minutes)}</b><small>${count} work shift${count===1?'':'s'} · ${leave} leave day${leave===1?'':'s'}</small></div>
+    <div><small>Weekly gross</small><strong>${money(gross)}</strong></div></div>`;
+}
+function shiftPage(){
+  const fin=finances(state,nowDay(),offset);
+  const presets=Object.entries(presetNames).map(([k,label])=>`<button type="button" class="btn preset p-${k}" data-act="preset:${k}" aria-pressed="${k===selectedPreset}"><i></i>${label}${k===selectedPreset?ico('check',14):''}</button>`);
+  return `<section class="card rotaboard"><div class="cardtop"><h2>Shift presets</h2><button type="button" data-act="undoSlot" class="link" ${undoSteps.length?'':'disabled'}>↶ Undo</button></div>
+  <div class="presets" role="group" aria-label="Shift presets">${presets.join('')}</div>
+  <div class="presetinfo">${presetInfo(selectedPreset)}</div>
+  ${rotaGrid()}
+  ${dirtyRota()?`<div class="savebar"><small>Unsaved changes</small><div class="actions">${click('discardRota','Discard','btn plain')}${click('applyRota','Save week','btn primary')}</div></div><p class="error" role="alert"></p>`:''}
+  </section>
+  <div class="rotatools"><div class="actions">${click('week:'+rotaDay(),ico('calendar',16)+'Edit week','btn quiet')}${click('new:shifts:'+rotaDay(),ico('plus',16)+'Add shift','btn outline')}</div>
+  ${click('nav:settings',ico('settings',16)+'Pay settings','link')}</div>
+  <details class="fold" id="shiftlog"><summary>Shift log by pay period</summary>
+    ${rangeBar(fin)}<section class="card"><div class="cardtop wrap"><h2>${fin.worked} work shift${fin.worked===1?'':'s'} · ${hours(fin.minutes)} paid</h2><strong>${money(fin.grossCents)} gross</strong></div>
+    ${fin.shifts.length?fin.shifts.sort(byDate).map(shiftRow).join(''):emptyBlock('bag','No shifts this period','Add your hours to see your pay estimate.')}</section>
+    ${download('shifts')}</details>`;
+}
+function resetRota(){
+  rotaChanges={};undoSteps=[];
+}
+function discardRota(){
+  if(dirtyRota()&&!confirm('Discard your unsaved rota changes?'))return false;
+  resetRota();
+  return true;
+}
+function pickWeek(date){
+  const first=monday(date);
+  if(first<'1999-12-27'||first>'2099-12-28')throw new RangeError('Choose a week between 2000 and 2099.');
+  shownWeek=first;
+  offset=periodOffset(nowDay(),rotaDay(),state.settings);
+}
+function paintDay(date){
+  const row=entryFromPreset(selectedPreset,date);
+  if(row.off!==undefined){
+    if(!row.id&&!rotaChanges[date]&&row.off===!!state.settings.offDates?.includes(date))return;
+  }else{
+    if((workDay(row)?row.rateCents:row.leaveCents)==null){presetEditor();return;}
+    calculateShift(row,state.settings);
+  }
+  if(JSON.stringify(rotaChanges[date])===JSON.stringify(row))return;
+  undoSteps.push(rotaChanges);
+  rotaChanges={...rotaChanges,[date]:row};
+  if(row.off!==undefined&&!row.id&&row.off===!!state.settings.offDates?.includes(date))delete rotaChanges[date];
+}
+async function commitWeek(start,entries){
+  if(!entries.length)throw new RangeError('Add or edit at least one day first.');
+  const removed=entries.filter(e=>e.id&&e.off!==undefined);
+  const unlink=entries.some(e=>e.id&&e.kind&&e.kind!=='work'&&state.reminders.some(r=>r.shiftId===e.id));
+  if(removed.length&&!confirm('Remove '+removed.length+' saved '+(removed.length===1?'entry':'entries')+' and any linked reminders?'))return;
+  if(unlink&&!confirm('Changing work to paid leave will remove the linked shift reminders. Save these changes?'))return;
+  await change({type:'week',data:{start,entries}},'Week saved');
+}
+
+function monthlyBreakdown(m,i){
+  const stat=(label,n)=>`<div class="payline"><span>${label}</span><strong>${money(n)}</strong></div>`;
+  return `<section class="card estimate">
+  <h2>${pretty(m.payDate||m.first,{month:'long'})}${m.payDate?'<span class="paywhen">'+ico('calendar',14)+' Payday '+pretty(m.payDate)+'</span>':''}</h2>
+  ${m.payDate?`<p class="payrange">${pretty(m.first)} – ${pretty(m.last)} · ${m.count} ${m.count===1?'entry':'entries'}</p>`:''}
+  <small>Estimated take-home</small>
+  <div class="total">${money(m.netCents)}</div>
+  ${stat('Gross pay',m.grossCents)}
+  <details id="month-${i}"><summary>Show deductions</summary>${stat('Income tax',m.taxCents)}${stat('National Insurance',m.niCents)}</details>
+  </section>`;
+}
+function moneyPage(){
+  const fin=finances(state,nowDay(),offset);
+  const {spent,netCents,expenses}=fin;
+  const months=payMonths();
+  const outside=months[0].first<'2026-04-06'||months[1].last>'2027-04-05';
+  return `<div class="columns finance">${months.map(monthlyBreakdown).join('')}</div>
+    ${outside?'<p class="hint late">These estimates use 2026/27 rates, including for dates outside that tax year.</p>':''}
+    <div class="rotatools"><div class="actions">${click('new:expenses:'+periodDate(fin),ico('plus',16)+'Add expense','btn quiet')}${click('payDates',ico('calendar',16)+(state.settings.cycle==='payday'?'Edit pay dates':'Set pay dates'),'btn outline')}${click('nav:settings',ico('settings',16)+'Pay settings','link')}</div></div>
+    <details class="fold" id="periodpay"><summary>Pay period &amp; spending</summary>${rangeBar(fin)}${fin.payDate?`<p class="payrange">Payday ${pretty(fin.payDate,{day:'numeric',month:'long',year:'numeric'})}</p>`:''}<div class="columns finance">${payCard(fin,true)}
+    <section class="card"><div class="cardtop"><h2>Spending</h2>${click('new:expenses:'+periodDate(fin),ico('plus',17)+'Expense','link')}</div>
+    <p class="faint">After recorded expenses</p><div class="total">${money(netCents-spent)}</div><p class="subtle">${money(spent)} spent this period</p>
+    ${expenses.length?expenses.sort(byDate).reverse().map(e=>`<button class="row expense" type="button" data-act="edit:expenses:${e.id}"><span class="rowtext"><strong>${esc(e.title)}</strong><small>${dayName(e.date)}</small></span><strong>${money(e.amount)}</strong>${ico('right',16)}</button>`).join(''):emptyBlock('wallet','No expenses recorded','Add a bill or purchase to track what’s left.')}</section></div></details>
+  <details class="fold notes" id="assumptions"><summary>How pay is estimated</summary>
+  <p>${state.settings.cycle==='payday'?'This month and next month show the full pay due on each payday. A shift counts on the day it starts, including overnight work. The cutoff day is included. Pay period &amp; spending opens on the period you are working in today.':'The two monthly figures use each shift’s start date. When a pay period spans two months, each month gets its share of take-home pay based on gross earnings. Open Pay period &amp; spending for your full pay cycle.'}</p>
+  ${state.settings.cycle==='custom'&&![7,14,28].includes(state.settings.cycleDays)?'<p>For this custom interval, PAYE and NI thresholds are estimated in proportion to a 365-day year.</p>':''}
+  ${fin.first<'2026-04-06'||fin.last>'2027-04-05'?'<p class="late">This period includes dates outside the 2026/27 tax year. The figures use 2026/27 rates.</p>':''}
+  <p>${state.settings.cycle==='custom'?'Every '+state.settings.cycleDays+' days':cycles[state.settings.cycle]} · Tax code ${esc(state.settings.taxCode)} · NI category ${state.settings.ni}. Pay includes ${fin.worked} work shifts and ${fin.shifts.length-fin.worked} leave days, including future entries. The current settings apply to every period.</p>
+  <p>Each estimate uses <a href="https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027" target="_blank" rel="noreferrer">2026/27 HMRC rates</a> independently. It excludes previous pay and tax, allowance tapering, pensions and student loans. Check your payslip for actual deductions.</p>
+  ${jump('shifts','See shifts')}</details>`;
+}
+
+
+function calendarPage(){
+  const date=calendarDay||nowDay(),month=date.slice(0,7);
+  const start=monday(month+'-01');
+  const dates=days(start,42);
+  while(dates.at(-7).slice(0,7)>month)dates.splice(-7);
+  const reminders=state.reminders.filter(r=>dated(r).date===date).sort(byTime);
+  const shifts=state.shifts.filter(s=>s.date===date||(s.date===addDays(date,-1)&&s.end<s.start&&s.end!=='00:00')).sort(byDate);
+  return `<div class="columns calgrid"><section class="card month">
+    <div class="cardtop"><h2>${pretty(date,{month:'long',year:'numeric'})}</h2>
+    <div class="actions">${click('month:-1',ico('left'),'icon','Previous month')}${click('day:'+nowDay(),'Today','link')}${click('month:1',ico('right'),'icon','Next month')}</div></div>
+    <div class="monthgrid">${['M','T','W','T','F','S','S'].map(d=>'<span>'+d+'</span>').join('')}
+    ${dates.map(d=>click('day:'+d,`<b>${+d.slice(-2)}</b>${symbols(d)}`,'day'+(d===date?' selected':d===nowDay()?' current':d.slice(0,7)!==month?' outside':''),pretty(d,{weekday:'long',day:'numeric',month:'long'}))).join('')}</div>
+    <div class="legend"><i class="dot green"></i>Shift<i class="dot blue"></i>Leave<i class="dot orange"></i>Reminder</div></section>
+    <section class="card schedule"><div class="cardtop"><h2>${pretty(date,{weekday:'long',day:'numeric',month:'long'})}</h2></div>
+    ${state.settings.offDates?.includes(date)?'<p class="offday">Day off</p>':''}
+    ${shifts.length||reminders.length?shifts.map(s=>(s.date!==date?'<small>Continues from yesterday</small>':'')+shiftRow(s)).join('')+reminders.map(r=>reminderRow(r,true)).join(''):state.settings.offDates?.includes(date)?'':emptyBlock('calendar','Nothing planned','Choose what to add below.')}
+    <div class="actions">${addBtn('shifts','Shift',date)}${click('new:reminders:'+date,ico('plus',17)+'Reminder','btn outline')}</div></section></div>
+    ${download('calendar')}`;
+}
+const field=(text,contents,cls='')=>`<label class="field ${cls}"><span>${text}</span>${contents}</label>`;
+const input=(name,value='',attrs='',type='text')=>`<input type="${type}" name="${name}" value="${esc(value)}" ${attrs}>`;
+const dateInput=(value,name='date')=>input(name,value,'required min="2000-01-01" max="2099-12-31"','date');
+const select=(name,pairs,value)=>`<select name="${name}">${opts(pairs,value)}</select>`;
+const amount=(name,v,required=true)=>input(name,v,'step="0.01" inputmode="decimal" min="'+(name==='amount'?'0.01':'0')+'" max="'+(name==='amount'?1000000:100000)+'" '+(required?'required':'')+' placeholder="0.00"','number');
+function rateFields(s){
+  return field('Hourly rate (£)',amount('rate',s.rateCents?(s.rateCents/100).toFixed(2):'',s.rateCents!==0||'date' in s))+
+    field('Unpaid break (min)',input('breakMinutes',s.breakMinutes,'min="0" max="1439" required inputmode="numeric"','number'));
+}
+const formError='<p class="error" role="alert"></p>';
+const saveBtn=label=>`<button type="submit" class="btn primary">${label}</button>`;
+const poundField=v=>Number.isInteger(v)?(v/100).toFixed(2):'';
+const pence=v=>v===''||v==null?null:Math.round(Number(v)*100);
+function ordinal(n){
+  return n+([11,12,13].includes(n)?'th':({1:'st',2:'nd',3:'rd'}[n%10]||'th'));
+}
+function payDateFields(s){
+  const days=Array.from({length:31},(_,i)=>[i+1,ordinal(i+1)]);
+  const dates=[...days.slice(0,30),[31,'Last day']];
+  const end=s.cutoffDay||defaults.cutoffDay;
+  return `<div class="paydates wide" ${s.cycle!=='payday'?'hidden':''}>
+    <div class="fields">
+      ${field('Starts on',select('periodStart',days,end%31+1))}
+      ${field('Cutoff · inclusive',select('cutoffDay',dates,end))}
+      ${field('Payday',select('payDay',dates,s.payDay||defaults.payDay),'wide')}
+    </div>
+    <p class="hint">Start and cutoff move together so every shift counts once. Short months use their last day.</p>
+    <div class="paypreview" aria-live="polite">${payDatePreview({...s,cycle:'payday',cutoffDay:end,payDay:s.payDay||defaults.payDay})}</div>
+  </div>`;
+}
+function payDatePreview(s){
+  const show=d=>pretty(d,{day:'numeric',month:'short'});
+  return [0,1].map(i=>{
+    const {first,last,payDate}=payPeriodForMonth(nowDay(),s,i);
+    return `<div><span>${show(first)} – ${show(last)}</span><b>Paid ${show(payDate)}</b></div>`;
+  }).join('')+`<small>${s.payDay<s.cutoffDay?'Paid the month after cutoff.':'Paid in the cutoff month.'} Dates follow the calendar, including weekends.</small>`;
+}
+function updatePayDates(form,changed){
+  const {periodStart,cutoffDay,payDay}=form.elements;
+  if(changed==='periodStart')cutoffDay.value=Number(periodStart.value)-1||31;
+  else if(changed==='cutoffDay')periodStart.value=Number(cutoffDay.value)%31+1;
+  form.querySelector('.paypreview').innerHTML=payDatePreview({cycle:'payday',cutoffDay:+cutoffDay.value,payDay:+payDay.value});
+}
+function editPayDates(){
+  const s=state.settings;
+  pop.innerHTML=`<form id="payDates">${dialogHead('Monthly pay dates')}
+    ${payDateFields({...s,cycle:'payday'})}
+    ${s.cycle==='payday'?'':'<p class="hint">Saving switches your pay cycle to Custom monthly dates.</p>'}
+    ${formError}<div class="dialogfoot"><span></span>${click('close','Cancel','btn plain')}${saveBtn('Save pay dates')}</div></form>`;
+  pop.showModal();
+}
+function cycleHint(settings){
+  try{
+    const {first,last}=periodFor(nowDay(),settings);
+    return 'Current pay period · '+pretty(first,{day:'numeric',month:'short',year:'numeric'})+' – '+pretty(last,{day:'numeric',month:'short',year:'numeric'});
+  }catch{return 'Enter a valid pay period.'}
+}
+function sspHint(form,apply=false){
+  const avg=pence(form.elements.average.value), days=+form.elements.qualifyingDays.value;
+  const target=form.querySelector('.ssp-suggestion');
+  target.textContent='';
+  if(avg===null||!form.elements.average.validity.valid||!form.elements.qualifyingDays.validity.valid)return;
+  const suggested=dailySSP(avg,days);
+  target.innerHTML=`<span>Estimated day rate <b>${money(suggested)}</b></span>${click('useSSP','Use this rate','link')}`;
+  if(apply)form.elements.sspRate.value=poundField(suggested);
+}
+function settingsPage(){
+  const s=state.settings,other=!taxCodes.some(([c])=>c===s.taxCode);
+  return `<form id="settings" class="columns settings"><div class="card">
+    <h2>Personal settings</h2>
+    <div class="fields">
+    ${field('First name',input('name',s.name,'maxlength="30" placeholder="Optional" autocomplete="given-name"'))}
+    ${field('Clock',select('zone',[['Etc/GMT','GMT all year'],['Europe/London','UK local (GMT / BST)']],s.zone))}
+    </div><h2 class="subhead">Pay period &amp; tax</h2><div class="fields">
+    ${field('Tax code',select('taxList',[...taxCodes.map(([k,v])=>[k,k+' · '+v.replace('Standard · England and Northern Ireland','England / NI').replace('Standard · ','')]),['other','Enter my own code…']],other?'other':s.taxCode),'wide')}
+    <div class="wide custom" ${other?'':'hidden'}>${field('Code on your payslip',input('taxCode',other?s.taxCode:'','maxlength="20" placeholder="e.g. 1100L or K475"'))}</div>
+    ${field('NI category',select('ni',niCategories.map(([k,v])=>[k,k+' · '+v]),s.ni))}
+    ${field('Pay cycle',select('cycle',Object.entries(cycles),s.cycle))}
+    ${payDateFields(s)}
+    <div class="wide anchor" ${['monthly','payday'].includes(s.cycle)?'hidden':''}>${field('First day of a known pay period',dateInput(s.anchor,'anchor'))}</div>
+    <div class="wide monthstart" ${s.cycle!=='monthly'?'hidden':''}>${field('Start day of each month',select('monthStart',Array.from({length:31},(_,i)=>[i+1,i===0?'1 · Calendar month':String(i+1)]),s.monthStart))}</div>
+    <div class="wide interval" ${s.cycle!=='custom'?'hidden':''}>${field('Number of days per cycle',input('cycleDays',s.cycleDays,'min="1" max="366" required inputmode="numeric"','number'))}</div>
+    </div>
+    <div class="cyclehint" ${s.cycle==='payday'?'hidden':''}>${cycleHint(s)}</div>
+    <p class="hint">Use the code and NI letter on your payslip. Pay settings apply to all estimates. Short months use their last day if needed.</p>
+    <h2 class="subhead">Shift defaults</h2>
+    <div class="fields">${rateFields(s)}
+    ${field('Apply break at or above (hours)',input('breakHours',s.breakAfterMinutes/60,'min="0" max="24" step="0.25" required inputmode="decimal"','number'),'wide')}</div>
+    <p class="hint">A 5-hour threshold includes shifts lasting exactly 5 hours. Set break minutes to 0 to switch it off, or override the break on any day.</p>
+    <h2 class="subhead">Paid leave</h2>
+    <div class="fields">${field('Holiday per day (£)',amount('holidayRate',poundField(s.holidayCents),false))}
+    ${field('SSP per day (£)',amount('sspRate',poundField(s.sspCents),false))}</div>
+    <p class="hint">Optional gross amounts for a full day. Enter your employer’s rates or adjust the amount for each entry.</p>
+    <details class="ssptool"><summary>Estimate my SSP daily rate</summary>
+    <div class="fields">${field('Avg. weekly pay (£)',amount('average',poundField(s.averageCents),false))}
+    ${field('Qualifying days / week',select('qualifyingDays',Array.from({length:7},(_,i)=>[i+1,String(i+1)]),s.qualifyingDays))}</div>
+    <div class="ssp-suggestion"></div>
+    <p class="hint">For an eligible day in 2026/27, use the lower of 80% of average weekly earnings and £123.25, divided by qualifying days. Weekly rounding can differ. <a href="https://www.gov.uk/guidance/statutory-sick-pay-manually-calculate-your-employees-payments" rel="noreferrer" target="_blank">HMRC guide</a></p></details>
+    ${formError}<div class="actions">${saveBtn('Save settings')}<a href="https://www.gov.uk/tax-codes/what-your-tax-code-means" target="_blank" rel="noreferrer">Tax code guide</a></div>
+    </div><div class="stack"><section class="card notes"><h2>Appearance</h2><p>Switch between light and dark on this device.</p>${themeButton(true)}</section>
+    <section class="card notes"><h2>Phone reminders</h2>
+    <p class="statusline"><i class="dot ${state.push?'green':'orange'}"></i> ${state.push?'ntfy configured':'In-app reminders only'}</p>
+    <p>${state.push?'Select “Alert my phone” when adding a reminder. In the ntfy iPhone app, subscribe on ntfy.sh using the secret topic from planner.env.':'Set NTFY_TOPIC in planner.env to a new random 32-character code, then redeploy the Docker project.'}</p>
+    <p>${preview?'Phone alerts are unavailable in this sample.':'Your NAS sends only “A reminder is due.” to ntfy.sh. Keep the topic secret. Anyone who knows it can read and send alerts.'}</p>
+    </section><section class="card notes"><h2>Your data</h2>
+    <p>${preview?'Sample data resets on reload. The NAS version saves your changes.':'Your planner is stored on this server. Downloads include private information.'}</p>
+    <div class="footlinks">${download('shifts')}${download('calendar')}</div></section>
+    ${!preview?click('logout',ico('logout',17)+'Sign out','btn outline') :''}</div></form>`;
+}
+function repeatFields(existing){
+  if(existing)return existing.series?'<p class="hint">Changes apply only to this entry.</p>':'';
+  return `<div class="fields repeat">${field('Repeat',select('every',[[0,'Once'],[1,'Daily'],[7,'Weekly'],[14,'Fortnightly'],[28,'Every 4 weeks']],0))}<div class="copies" hidden>${field('Total entries',input('copies',4,'min="2" max="52" required','number'))}</div></div>`;
+}
+function dialogHead(title){
+  return `<div class="cardtop"><h2 id="dialogtitle">${title}</h2>${click('close',ico('close'),'icon','Close')}</div>`;
+}
+function editor(collection,id,date){
+  const record=state[collection].find(x=>x.id===id);
+  const isShift=collection==='shifts',rem=collection==='reminders';
+  const next=Math.ceil((Date.now()+10*60000)/900000)*900000;
+  const defaultDate=date||((page==='calendar'&&calendarDay)||
+    (offset&&['money','shifts'].includes(page)&&!rem?periodFor(nowDay(),state.settings,offset).first:null)||
+    (rem?dateInZone(next,state.settings.zone):nowDay()));
+  const s=record?rem?{...record,...dated(record)}:record:
+    {...state.settings,title:isShift?'Work shift':'',date:defaultDate,start:'09:00',end:'17:00',time:clock(next),category:'Personal'};
+  if(isShift)return dayEditor(record||initialDay(defaultDate));
+  const title=field(rem?'Remind me to':isShift?'Shift name':'Expense name',input('title',s.title,'required maxlength="80" placeholder="'+(rem?'e.g. Book dentist appointment':isShift?'e.g. Night shift':'e.g. Groceries')+'"'),'wide');
+  const timeField=(key,t)=>field(t,input(key,s[key],'required','time'));
+  const dateField=field('Date',dateInput(s.date),isShift?'wide':'');
+  let fields='';
+  if(rem)fields=`<div class="fields">${title}${field('Note (optional)',input('note',s.note,'maxlength="240" placeholder="e.g. Keys, lunch and your staff pass"'),'wide')}${dateField}${timeField('time','Time')}${field('Category',select('category',groups.map(g=>[g,g]),s.category),'wide')}</div>
+    <label class="checkline"><input type="checkbox" name="sms" ${s.sms?'checked':''} ${state.push||s.sms?'':'disabled'}> Alert my phone</label>
+    ${state.push?'':'<p class="hint">Set the ntfy topic in planner.env and redeploy to enable phone alerts.</p>'}
+    ${record?.shiftId?'<p class="hint">Saving this reminder separately or snoozing it will unlink it from the shift.</p>':''}
+    ${record?.done?'<p class="hint">Changing the date or time reopens this reminder.</p>':''}`;
+  if(collection==='expenses')fields=`<div class="fields">${title}${dateField}${field('Amount (£)',amount('amount',s.amount?(s.amount/100).toFixed(2):''))}</div>`;
+  pop.innerHTML=`<form id="entry" data-kind="${collection}" data-id="${id||''}">${dialogHead((record?'Edit ':'Add ')+kinds[collection])}${fields}
+    ${repeatFields(record)}${formError}<div class="dialogfoot">${record?click('remove:'+collection+':'+id,ico('trash',18),'icon danger','Delete '+kinds[collection]):''}
+    ${rem&&record&&!record.done&&record.dueMs<Date.now()?click('snooze:'+id,'+10 min','btn mini'):''}<span></span>${click('close','Cancel','btn plain')}${saveBtn(record?'Save changes':'Add '+kinds[collection])}</div></form>`;
+  if(!pop.open)pop.showModal();
+  pop.querySelector('[name=title]').focus();
+
+}
+function entryValues(form) {
+  if(form.dataset.kind==='shifts')return singleValues(form);
+  const val=Object.fromEntries(new FormData(form));
+  const data={title:val.title,date:val.date,every:+val.every,copies:+val.every?+val.copies:1};
+  if(form.dataset.kind==='reminders')Object.assign(data,{note:val.note,time:val.time,category:val.category,sms:!!val.sms});
+  if(form.dataset.kind==='expenses')data.amount=Math.round(+val.amount*100);
+  return data;
+}
+const payTypes=[['work','Work'],['holiday','Holiday'],['ssp','SSP']];
+const typeNames={work:'Work shift',holiday:'Holiday pay',ssp:'Statutory sick pay'};
+const typeLabel=k=>k==='ssp'?'SSP':'Holiday pay';
+const autoEnabled=row=>row.autoBreak===true||row.autoBreak===1;
+function initialDay(date,kind='work'){
+  const s=state.settings;
+  return {kind,date,title:typeNames[kind],start:'09:00',end:'17:00',rateCents:s.rateCents||null,
+    autoBreak:true,breakMinutes:s.breakMinutes,leaveCents:kind==='ssp'?s.sspCents:s.holidayCents};
+}
+function scopeToggle(weekly){
+  return `<div class="tabs scope">${click('scope:day','One day','tab'+(weekly?'':' selected'))}${click('scope:week','Whole week','tab'+(weekly?' selected':''))}</div>`;
+}
+function dayEditor(source){
+  const s={...source,kind:source.kind||'work'},work=workDay(s);
+  const linked=s.id?state.reminders.find(r=>r.shiftId===s.id):null;
+  const reminder=s.alertMinutes??linked?.leadMinutes??-1;
+  const phone=s.sms??linked?.sms;
+  pop.innerHTML=`<form id="entry" data-kind="shifts" data-id="${s.id||''}">${dialogHead(s.id?'Edit shift':'Add shift')}
+  ${scopeToggle(false)}
+  <div class="fields">
+   ${field('Date',dateInput(s.date))}${field('Pay type',select('kind',payTypes,s.kind))}
+   ${work?field('Shift name',input('title',s.title,'required maxlength="80"'),'wide')+field('Start time',input('start',s.start,'required','time'))+
+     field('End time',input('end',s.end,'required','time'))+
+     field('Hourly rate (£)',amount('rate',poundField(s.rateCents)))+field('Unpaid break (min)',input('breakMinutes',s.breakMinutes,'required min="0" max="1439" inputmode="numeric"','number')):
+     field(typeLabel(s.kind)+' for this day (£)',amount('leave',poundField(s.leaveCents)),'wide')}
+  </div>
+  ${work?`<label class="checkline auto"><input name="autoBreak" type="checkbox" ${autoEnabled(s)?'checked':''}>Auto break · ${state.settings.breakMinutes} min at ${hours(state.settings.breakAfterMinutes)} or more</label>`:
+    `<p class="hint">Enter the gross amount. No break is deducted.${s.kind==='ssp'?' To estimate the daily rate, use Settings → Paid leave.':''}</p>`}
+  <div class="calc" aria-live="polite"></div>
+  <div class="fields repeatblock">
+  ${work?field('Shift reminder',select('alertMinutes',[[-1,'Off'],[0,'At start'],[15,'15 min before'],[30,'30 min before'],[60,'1 hour before'],[120,'2 hours before']],reminder)):''}
+  ${s.id?'':field('Repeat',select('every',[[0,'Once'],[1,'Daily'],[7,'Weekly'],[14,'Fortnightly'],[28,'Every 4 weeks']],s.every||0))}
+  ${s.id?'':`<div class="copies" ${s.every?'':'hidden'}>${field('Total entries',input('copies',s.copies>1?s.copies:4,'min="2" max="52" required','number'))}</div>`}
+  </div>
+  ${work?`<label class="checkline alertphone" ${reminder!==-1&&(state.push||phone)?'':'hidden'}><input type="checkbox" name="sms" ${phone?'checked':''}> Alert my phone</label>`:''}
+  ${s.series?'<p class="hint">Changes apply only to this entry.</p>':''}
+  ${formError}<div class="dialogfoot">${s.id?click('remove:shifts:'+s.id,ico('trash',18),'icon danger','Delete shift'):''}<span></span>
+   ${click('close','Cancel','btn plain')}${saveBtn(s.id?'Save changes':work?'Add shift':'Add leave')}</div></form>`;
+  if(!pop.open)pop.showModal();
+  pop.scrollTop=0;
+  calcPreview(pop.querySelector('form'));
+}
+function singleValues(form){
+  const v=Object.fromEntries(new FormData(form));
+  const data={date:v.date,kind:v.kind,title:v.title||typeNames[v.kind],every:+v.every||0,copies:+v.every?+v.copies:1};
+  if(!workDay(data))return {...data,leaveCents:pence(v.leave)};
+  return {...data,alertMinutes:+v.alertMinutes,sms:!!v.sms,start:v.start,end:v.end,breakMinutes:+v.breakMinutes,rateCents:pence(v.rate),autoBreak:!!v.autoBreak};
+}
+function updateDayKind(form){
+  const current=singleValues(form);
+  const next=initialDay(current.date,current.kind);
+  const saved=state.shifts.find(s=>s.id===form.dataset.id);
+  if(saved?.kind===next.kind)Object.assign(next,saved,{date:current.date});
+  dayEditor({...next,id:form.dataset.id,series:saved?.series,every:current.every,copies:current.copies});
+}
+function calcPreview(form){
+  const box=form.querySelector('.calc');
+  if(!box)return;
+  try {
+    const data=singleValues(form);
+    if(data.autoBreak){
+      data.breakMinutes=suggestedBreak(data,state.settings);
+      form.elements.breakMinutes.value=data.breakMinutes;
+    }
+    const t=calculateShift({...data,rateCents:data.rateCents??0,leaveCents:data.leaveCents??0},state.settings);
+    const noRate=workDay(data)?data.rateCents==null:data.leaveCents==null;
+    box.innerHTML=`<span>${workDay(data)?(t.overnight?ico('moon',15)+' Overnight · ':'')+hours(t.paidMinutes)+' paid':typeLabel(data.kind)}</span><strong>${noRate?'Enter a rate':money(t.grossCents)+' gross'}</strong>`;
+  }catch(e){box.textContent=e.message}
+}
+
+let weekRows=[],focusDate='';
+pop.addEventListener('close',()=>{
+  if(!pop.open){pop.replaceChildren();weekRows=[];focusDate='';}
+});
+function weekEditor(date,draft=null){
+  const first=monday(date),last=addDays(first,6);
+  focusDate=date;
+  weekRows=days(first,7).map(d=>{
+    const saved=state.shifts.filter(x=>x.date===d);
+    const row={...initialDay(d),kind:state.settings.offDates?.includes(d)?'off':'empty',date:d,changed:false};
+    if(saved.length>1)return {...row,kind:'multi',saved};
+    if(saved.length===1)Object.assign(row,saved[0],{kind:saved[0].kind||'work'});
+    if(rotaChanges[d]){
+      const edit=rotaChanges[d];
+      if(edit.off!==undefined)Object.assign(row,{kind:edit.off?'off':'empty',changed:true});
+      else Object.assign(row,edit,{changed:true});
+    }
+    if(draft&&date===d&&(!saved.length||saved[0].id===draft.id))Object.assign(row,draft,{changed:true});
+    return row;
+  });
+  pop.innerHTML=`<form id="weekform" data-start="${first}">${dialogHead('Weekly rota')}
+   <div class="weektools">${scopeToggle(true)}<div class="weekmove">
+    ${click('stepweek:-1',ico('left',17),'icon','Previous week')}
+    <label class="datejump">${ico('calendar',17)} ${pretty(first)} – ${pretty(last,{day:'numeric',month:'short',year:'numeric'})}${input('weekjump',first,'aria-label="Choose a date in the week"','date')}</label>
+    ${click('stepweek:1',ico('right',17),'icon','Next week')}</div></div>
+   <div class="weekintro"><p>Breaks apply from ${hours(state.settings.breakAfterMinutes)}. Edit minutes to override.</p>${click('fillwork','Fill empty weekdays','link')}</div>
+   <div class="rotalabels"><span>Day</span><span>Type</span><span>Start</span><span>End</span><span>£ / hour</span><span>Break (min)</span><span>Gross</span><span></span></div>
+   <div class="rotalist">${weekRows.map(rotaRow).join('')}</div>
+   <div class="calc weekcalc" aria-live="polite"></div>${formError}
+   <div class="dialogfoot">${click('close','Cancel','btn plain')}${saveBtn('Save week')}</div></form>`;
+  if(!pop.open)pop.showModal();
+  pop.scrollTop=0;
+  weekTotals();
+}
+function rotaRow(r,i){
+  const day=pretty(r.date,{weekday:'short'}),d=`<div class="rotaday">${day} <small>${+r.date.slice(-2)}</small></div>`;
+  if(r.kind==='multi')return `<div class="rotarow multi" data-index="${i}">${d}<small>${r.saved.length} saved shifts · Edit these separately in the shift log.</small></div>`;
+  const kind=field(day+' pay type',select('kind',[['empty','Empty'],['off','Day off'],...payTypes],r.kind),'rotatype');
+  const price=(name,value,label,cls)=>field(label,amount(name,poundField(value)),cls);
+  const copy=i===6?'':click('copyday:'+i,ico('down',18),'icon copyday','Copy '+day+' to the next day');
+  const time=(n,t)=>field(t,input(n,r[n],'required','time'),'rt'+n);
+  let slots='';
+  if(r.kind==='work'){
+    slots=time('start','Start')+time('end','End')+price('rate',r.rateCents,'£ / hour','rtrate')+
+      field('Break (min)',input('breakMinutes',r.breakMinutes,'min="0" max="1439" required inputmode="numeric"','number'),'rtbreak');
+  }else if(!['empty','off'].includes(r.kind))slots=price('leave',r.leaveCents,typeLabel(r.kind)+' (£)','rtleave');
+  return `<div class="rotarow ${r.kind}" data-index="${i}">${d}${kind}${slots||`<small class="offnote">${r.id?'Will remove this entry':r.kind==='off'?'Day off':'No shift'}</small>`}
+    <div class="rowtotal"></div>${r.kind==='empty'?'':copy}</div>`;
+}
+function weekTotals(){
+  const form=pop.querySelector('#weekform');
+  let gross=0,paid=0,work=0,leave=0,missing=0;
+  for(const [i,r] of weekRows.entries()){
+    if(r.kind==='off'||r.kind==='empty')continue;
+    const box=form.querySelector('[data-index="'+i+'"]');
+    for(const item of r.saved||[r]){
+      try{
+        if(item.changed&&workDay(item)&&item.autoBreak){
+          item.breakMinutes=suggestedBreak(item,state.settings);
+          box.querySelector('[name=breakMinutes]').value=item.breakMinutes;
+        }
+        const t=calculateShift(item,state.settings);
+        gross+=t.grossCents;
+        paid+=t.paidMinutes;
+        workDay(item)?work++:leave++;
+        if(!r.saved)box.querySelector('.rowtotal').innerHTML=`<strong>${money(t.grossCents)}</strong><small>${workDay(r)?(t.overnight?'+1 day · ':'')+hours(t.paidMinutes):'Leave'}</small>`;
+      }catch{
+        missing++;
+        if(!r.saved)box.querySelector('.rowtotal').textContent='—';
+      }
+    }
+  }
+  form.querySelector('.weekcalc').innerHTML=`<span>${work} shift${work===1?'':'s'} · ${hours(paid)} paid${leave?' · '+leave+' leave day'+(leave===1?'':'s'):''}</span><strong>${missing?'Check daily entries':money(gross)+' gross'}</strong>`;
+}
+function setDay(i,r){
+  weekRows[i]=r;
+  pop.querySelector('[data-index="'+i+'"]').outerHTML=rotaRow(r,i);
+}
+function changeDay(el){
+  const box=el.closest('.rotarow'),i=+box.dataset.index,r=weekRows[i];
+  if(el.name==='kind'){
+    const original=state.shifts.find(s=>s.id===r.id);
+    const base=original&&original.kind===el.value?original:initialDay(r.date,el.value);
+    setDay(i,{...base,kind:el.value,id:r.id,changed:true});
+  }else{
+    if(el.name==='breakMinutes'){r.autoBreak=false;r.breakMinutes=+el.value;}
+    else if(el.name==='rate')r.rateCents=pence(el.value);
+    else if(el.name==='leave')r.leaveCents=pence(el.value);
+    else if(['start','end'].includes(el.name))r[el.name]=el.value;
+    r.changed=true;
+  }
+  weekTotals();
+}
+function copyDay(i){
+  const source=weekRows[i],target=weekRows[i+1];
+  if(target.kind==='multi')throw new RangeError('Edit that day in the shift log.');
+  if(target.kind!=='empty'&&!confirm('Replace the next day’s entry in this draft?'))return;
+  const {alertMinutes,sms,...data}=source;
+  setDay(i+1,{...data,date:target.date,id:target.id,changed:true});
+  weekTotals();
+}
+function fillWeekdays(){
+  const base=weekRows.find(r=>r.kind==='work')||initialDay(focusDate);
+  const {alertMinutes,sms,...data}=base;
+  for(let i=0;i<5;i++){
+    const r=weekRows[i];
+    if(r.kind==='empty'&&!r.id)setDay(i,{...data,date:r.date,id:undefined,changed:true});
+  }
+  weekTotals();
+}
+function moveWeek(date){
+  if(!date)return;
+  if(weekRows.some(d=>d.changed)&&!confirm('Discard unsaved changes and open another week?')){
+    pop.querySelector('[name=weekjump]').value=weekRows[0].date;
+    return;
+  }
+  if(dirtyRota()){resetRota();shell();}
+  weekEditor(date);
+}
+function switchScope(tab){
+  if(tab==='week'&&pop.querySelector('#entry')){
+    const form=pop.querySelector('form'), draft=singleValues(form);
+    if(!form.elements.date.reportValidity())return;
+    if(form.dataset.id&&state.shifts.find(r=>r.id===form.dataset.id)?.date!==draft.date)throw new RangeError('Save the new date before changing to a week.');
+    if(state.shifts.some(s=>s.date===draft.date&&s.id!==form.dataset.id))
+      throw new RangeError('This day already has another shift. Save this entry individually to keep both shifts.');
+    if(draft.copies>1&&!confirm('Use just this day in the weekly draft and drop the repeat?'))return;
+    weekEditor(draft.date,{...draft,id:form.dataset.id||undefined});
+  }else if(tab==='day'&&pop.querySelector('#weekform')){
+    const day=weekRows.find(r=>r.date===focusDate);
+    if(weekRows.some(r=>r.changed&&r!==day)&&!confirm('Keep only the selected day and discard the other unsaved changes?'))return;
+    if(dirtyRota()){resetRota();shell();}
+    dayEditor(['off','empty','multi'].includes(day.kind)?initialDay(day.date):day);
+  }
+}
+async function saveWeek(){
+  const entries=weekRows.filter(r=>r.changed).map(r=>{
+    if(r.kind==='off'||r.kind==='empty')return {id:r.id,date:r.date,off:r.kind==='off'};
+    const {id,date,title,kind,start,end,breakMinutes,rateCents,leaveCents,alertMinutes,sms}=r;
+    return {id,date,title,kind,start,end,breakMinutes,rateCents,leaveCents,alertMinutes,sms,autoBreak:autoEnabled(r)};
+  });
+  await commitWeek(weekRows[0].date,entries);
+}
+
+function askDelete(kind,id){
+  const r=state[kind].find(x=>x.id===id);
+  pop.innerHTML=`${dialogHead('Delete this '+kinds[kind]+'?')}<p>${esc(r.title)} will be removed permanently.${kind==='shifts'?' This also removes linked reminders.':''}</p>
+   ${r.series?'<label class="checkline"><input id="future" type="checkbox"> Also delete later entries in this series</label>':''}
+   ${formError}<div class="dialogfoot"><span></span>${click('edit:'+kind+':'+id,'Cancel','btn plain')}${click('delete:'+kind+':'+id,'Delete','btn destructive')}</div>`;
+}
+
+
+function login(message=''){
+  state=null;
+  resetRota();checkedToday.clear();shownWeek=null;recentDone=null;selectedPreset='night';
+  due.hidden=true;
+  due.replaceChildren();
+  delete due.dataset.title;
+  dismissed.clear();
+  if(pop.open)pop.close();
+  document.title='Sign in · ADHDone.';
+  root.innerHTML=`<div class="login"><div class="signin"><div class="banner">${mark()}</div><form id="login">
+    <h1>Sign in</h1><p>Open your personal planner.</p>
+    ${field('Password',input('password','','required autocomplete="current-password" autofocus','password'))}
+    <p class="error" role="alert">${esc(message)}</p>${saveBtn('Sign in')}</form></div></div>`;
+}
+async function api(path,data) {
+  const res=await fetch('/api/'+path,data?{method:'POST',headers:{'Content-Type':'application/json','X-Daymark':'1'},body:JSON.stringify(data)}:{cache:'no-store'});
+  const value=await res.json();
+  if(!res.ok){
+    if(res.status===401&&path!=='login'){login();return null;}
+    throw new Error(value.error);
+  }
+  return value;
+}
+function fail(e){
+  const box=(pop.open?pop:root).querySelector('.error');
+  const text=e instanceof TypeError?'Couldn’t reach your planner. Check your connection and retry.':e.message;
+  if(box){box.textContent=text;box.scrollIntoView({block:'nearest'});}else toast(text);
+}
+let serial=0;
+const sampleId=()=> 'sample-'+(++serial);
+async function change(command,message) {
+  if(busy)return;
+  busy=true;
+  try{
+    const updated=preview?changeState(state,command,sampleId):await api('change',{...command,revision:state.revision});
+    if(!updated)return;
+    state=updated;
+    const toggled=command.type==='toggle'&&page==='today'?state.reminders.find(r=>r.id===command.id):null;
+    if(toggled){
+      if(toggled.done&&root.querySelector('.hero')?.dataset.reminder===toggled.id)recentDone=toggled.id;
+      else if(toggled.done)checkedToday.add(toggled.id);
+      else{
+        checkedToday.delete(toggled.id);
+        if(recentDone===toggled.id)recentDone=null;
+      }
+    }else recentDone=null;
+    if(pop.open)pop.close();
+    if(command.type==='payDates')offset=0;
+    if(command.type==='settings'){page='today';offset=0;window.scrollTo(0,0);}
+    if(command.type==='week'){
+      const d=command.data.entries[0].date;
+      resetRota();
+      if(page==='shifts')pickWeek(d);
+      if(page==='calendar')calendarDay=d;
+      if(page==='shifts'||page==='money')offset=periodOffset(nowDay(),d,state.settings);
+    }
+    if(command.type==='save') {
+      const d=command.data.date;
+      if(page==='shifts'&&command.collection==='shifts'){resetRota();pickWeek(d);}
+      if(page==='calendar')calendarDay=d;
+      if(page==='reminders'&&command.collection==='reminders')filter='open';
+      if(page==='shifts'||page==='money'){
+        offset=periodOffset(nowDay(),d,state.settings);
+      }
+    }
+    shell();
+    if(page==='money'&&command.collection==='expenses')root.querySelector('#periodpay').open=true;
+    toast(message);
+  }catch(e){fail(e)}finally{busy=false}
+}
+document.addEventListener('click',async e=>{
+  const hit=e.target.closest('[data-act]');
+  const menu=root.querySelector('.menu');
+  if(hit)notice.textContent='';
+  if(menu&&hit?.dataset.act!=='menu')showMenu(false);
+  if(!hit)return;
+  e.preventDefault();
+  if(busy)return;
+  const [act,k,id]=hit.dataset.act.split(':');
+  try{
+    if(act==='theme'){
+      setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark',true);
+      for(const btn of document.querySelectorAll('[data-act="theme"]'))btn.outerHTML=themeButton(btn.classList.contains('themefull'));
+      return;
+    }
+    if(act==='payDates'){editPayDates();return}
+    if(act==='useSSP'){sspHint(hit.form,true);return}
+    if(act==='hideAlert'){dismissed.add(due.dataset.key);checkDue();return}
+    if(act==='menu'){showMenu(menu.hidden);return}
+    if(act==='next'){recentDone=null;shell();return}
+    if(act==='presetEdit'){presetEditor();return}
+    if(act==='applyRota'){await commitWeek(weekStart(),Object.values(rotaChanges));return}
+    if(['preset','slot','undoSlot','discardRota'].includes(act)){
+      if(act==='preset')selectedPreset=k;
+      if(act==='slot')paintDay(k);
+      if(pop.open)return;
+      if(act==='undoSlot'&&undoSteps.length)rotaChanges=undoSteps.pop();
+      if(act==='discardRota'&&!discardRota())return;
+      const ref=hit.dataset.act;
+      shell();
+      const target=root.querySelector('[data-act="'+ref+'"]');
+      if(target&&!target.disabled)target.focus({preventScroll:true});
+      return;
+    }
+    if(['nav','rotaStep','rotaDate','new','edit'].includes(act)&&!pop.open&&dirtyRota()){
+      if(!discardRota())return;
+      if(act==='new'||act==='edit')shell();
+    }
+    if(act==='rotaStep'){pickWeek(+k?addDays(weekStart(),Number(k)*7):nowDay());shell();return}
+    if(act==='rotaDate'){pickWeek(k);page='shifts';window.scrollTo(0,0);shell();return}
+    if(act==='close'){pop.close();return}
+    if(act==='sampleexport'){toast('Downloads are available in the NAS version.');return}
+    if(act==='week'){weekEditor(k||nowDay());return}
+    if(act==='scope'){switchScope(k);return}
+    if(act==='fillwork'){fillWeekdays();return}
+    if(act==='copyday'){copyDay(+k);return}
+    if(act==='stepweek'){moveWeek(addDays(weekRows[0].date,7*Number(k)));return}
+    if(act==='new'){editor(k,null,id);return}
+    if(act==='edit'){editor(k,id);return}
+    if(act==='remove'){askDelete(k,id);return}
+    if(act==='delete'){await change({type:'delete',collection:k,id,future:!!document.getElementById('future')?.checked},'Deleted');return}
+    if(act==='toggle'||act==='snooze'||act==='unsnooze'){
+      const item=state.reminders.find(x=>x.id===k);
+      await change({type:act,collection:'reminders',id:k},act==='snooze'?'Snoozed for 10 minutes':act==='unsnooze'?'Original time restored':item.done?'Reopened':'Marked as done');
+      return;
+    }
+    if(act==='logout'){await api('logout',{});login();return}
+    if(act==='nav'){
+      page=k;filter='open';recentDone=null;checkedToday.clear();offset=0;shownWeek=null;
+      if(k==='calendar')calendarDay=nowDay();
+      window.scrollTo(0,0);
+    }
+    if(act==='period')offset=+k?offset+(+k):0;
+    if(act==='filter')filter=k;
+    if(act==='day'){page='calendar';calendarDay=k;}
+    if(act==='month'){
+      const dt=new Date(calendarDay.slice(0,7)+'-01T12:00:00Z');
+      dt.setUTCMonth(dt.getUTCMonth()+Number(k));calendarDay=dt.toISOString().slice(0,10);
+    }
+    shell();
+  }catch(e){fail(e)}
+});
+document.addEventListener('keydown',e=>{
+  const menu=root.querySelector('.menu');
+  if(e.key==='Escape'&&menu&&!menu.hidden){showMenu(false);root.querySelector('.addnew').focus();}
+});
+document.addEventListener('input',e=>{
+  const el=e.target, form=el.form;
+  if(!form)return;
+  if(form.id==='weekform'){
+    const err=form.querySelector('.error');if(err)err.textContent='';
+    if(el.closest('.rotarow'))changeDay(el);
+    return;
+  }
+  if(form.id==='entry'&&form.dataset.kind==='shifts'){
+    if(el.name==='kind'){updateDayKind(form);return}
+    if(el.name==='breakMinutes')form.elements.autoBreak.checked=false;
+  }
+  if(el.name==='taxList')form.querySelector('.custom').hidden=el.value!=='other';
+  if(['settings','payDates'].includes(form.id)&&el.closest('.paydates'))updatePayDates(form,el.name);
+  if(form.id==='settings'){
+    const v=Object.fromEntries(new FormData(form));
+    for(const [cls,hidden] of [['anchor',['monthly','payday'].includes(v.cycle)],['paydates',v.cycle!=='payday'],['interval',v.cycle!=='custom'],['monthstart',v.cycle!=='monthly']]){
+      const box=form.querySelector('.'+cls);
+      box.hidden=hidden;
+      for(const item of box.querySelectorAll('input,select'))item.disabled=hidden;
+    }
+    form.querySelector('.cyclehint').hidden=v.cycle==='payday';
+    if(v.cycle!=='payday')form.querySelector('.cyclehint').textContent=cycleHint({cycle:v.cycle,anchor:form.elements.anchor.value,monthStart:+form.elements.monthStart.value,cycleDays:+form.elements.cycleDays.value});
+    if(['average','qualifyingDays'].includes(el.name))sspHint(form);
+  }
+  if(el.name==='alertMinutes')form.querySelector('.alertphone').hidden=el.value==='-1'||(!state.push&&!form.elements.sms.checked);
+  if(el.name==='every')form.querySelector('.copies').hidden=el.value==='0';
+  if(form.id==='entry')calcPreview(form);
+});
+document.addEventListener('change',e=>{
+  if(e.target.name==='weekjump')moveWeek(e.target.value);
+  if(e.target.name==='rotajump'&&e.target.value&&e.target.validity.valid){
+    if(discardRota())pickWeek(e.target.value);
+    shell();
+  }
+});
+document.addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(busy)return;
+  const f=e.target, val=Object.fromEntries(new FormData(f));
+  try{
+    if(f.id==='login'){
+      busy=true;
+      try{state=await api('login',val);page='today';offset=0;filter='open';shell();}finally{busy=false;}
+    }
+    if(f.id==='payDates'){
+      await change({type:'payDates',data:{cutoffDay:+val.cutoffDay,payDay:+val.payDay}},'Pay dates saved');
+      return;
+    }
+    if(f.id==='settings'){
+      const data={...val,cutoffDay:+(val.cutoffDay||state.settings.cutoffDay),payDay:+(val.payDay||state.settings.payDay),rateCents:Math.round(+val.rate*100),breakMinutes:+val.breakMinutes,taxCode:val.taxList==='other'?val.taxCode:val.taxList,
+        breakAfterMinutes:Math.round(+val.breakHours*60),cycleDays:+(val.cycleDays||state.settings.cycleDays),monthStart:+(val.monthStart||state.settings.monthStart),anchor:val.anchor||state.settings.anchor,
+        holidayCents:pence(val.holidayRate),sspCents:pence(val.sspRate),averageCents:pence(val.average),qualifyingDays:+val.qualifyingDays};
+      await change({type:'settings',data},'Settings saved');
+    }
+    if(f.id==='presetform'){
+      const data={key:selectedPreset,start:val.start,end:val.end,rateCents:pence(val.rate),leaveCents:pence(val.leave)};
+      await change({type:'preset',data},'Preset saved');
+      return;
+    }
+    if(f.id==='weekform'){await saveWeek();return}
+    if(f.id==='entry'){
+      const data=entryValues(f);
+      await change({type:'save',collection:f.dataset.kind,id:f.dataset.id||undefined,data},data.copies>1?data.copies+' entries added':f.dataset.id?'Changes saved':kinds[f.dataset.kind][0].toUpperCase()+kinds[f.dataset.kind].slice(1)+' added');
+    }
+  }catch(err){fail(err)}
+});
+async function refresh(){
+  if(!state||busy||document.hidden||pop.open||dirtyRota()||page==='settings'||root.querySelector('.menu:not([hidden])'))return;
+  const ref=state;
+  try{
+    const updated=preview?state:await api('state');
+    if(!updated||ref!==state||busy||pop.open||dirtyRota()||page==='settings')return;
+    if(JSON.stringify(updated)!==JSON.stringify(state)||Math.floor(Date.now()/60000)!==lastRenderMinute){
+      state=updated;shell();
+    }
+  }catch{toast('Connection lost. Retrying…');}
+}
+window.addEventListener('beforeunload',e=>{
+  if(!dirtyRota())return;
+  e.preventDefault();e.returnValue=true;
+});
+async function start(){
+  try{
+    state=preview?globalThis.daymarkPreview({changeState,freshState,sampleId,addDays,dateInZone,timeInZone}):await api('state');
+    if(state)shell();
+    setInterval(refresh,30000);
+    setInterval(checkDue,5000);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+  }catch(e){login('Couldn’t open your planner. Reload to retry.');console.error(e)}
+}
+start();

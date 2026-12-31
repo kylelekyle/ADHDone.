@@ -1,0 +1,21 @@
+# Machine-specific config, secrets and data
+.env
+.env.*
+*.env
+*.db
+*.db-*
+*.sqlite*
+*.pem
+*.crt
+*.key
+*.pfx
+*.zip
+*.csv
+*.ics
+*.log
+data/
+trust/
+proxy/
+node_modules/
+.DS_Store
+Thumbs.db
