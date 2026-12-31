@@ -209,6 +209,11 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);margin:0}
 .repeat{margin-top:15px}
 .calc{background:#e8f4ec;border-radius:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 14px;font-size:14px}
 .calc span{display:flex;align-items:center;gap:5px}
+.calc small{flex-basis:100%;font-size:13px;line-height:1.5}
+.checkline.holiday-toggle{margin:0}
+.rtleave.holiday-controls{display:grid;grid-template-columns:minmax(128px,1fr) minmax(0,1.4fr);padding:0;background:none}
+.holiday-controls .field input{max-width:none}
+.holiday-sample{font-size:13px;line-height:1.4}
 dialog{background:var(--surface);padding:26px 28px;border:1px solid var(--line);border-radius:21px;width:min(490px,calc(100% - 24px));max-height:calc(100dvh - 28px);color:var(--ink);box-shadow:0 22px 80px #0a291d33}
 dialog::backdrop{background:#0c231d70;backdrop-filter:blur(3px)}
 dialog h2{font-size:23px}
@@ -288,7 +293,7 @@ dialog:has(#weekform){width:min(982px,calc(100% - 30px));max-width:unset;padding
 #weekform .dialogfoot{margin-top:17px;justify-content:flex-end}
 @media(max-width:925px){
   dialog:has(#weekform){padding:17px}
-  .rotarow,.rotalabels{grid-template-columns:54px minmax(96px,1fr) minmax(98px,1.05fr) minmax(98px,1.05fr) minmax(64px,.9fr) minmax(62px,.82fr) minmax(75px,.93fr) 32px;gap:6px}
+  .rotarow,.rotalabels{grid-template-columns:54px minmax(96px,1fr) minmax(98px,1.05fr) minmax(98px,1.05fr) minmax(64px,.9fr) minmax(62px,.82fr) minmax(75px,.93fr) 34px;gap:6px}
   .rotarow select,.rotarow input{font-size:13px;padding-left:6px}
 }
 @media(max-width:755px){
@@ -308,6 +313,8 @@ dialog:has(#weekform){width:min(982px,calc(100% - 30px));max-width:unset;padding
   .rowtotal:empty{display:none}
   .rtleave{grid-column:1/-1;padding:0;background:none;display:block}
   .rtleave input{max-width:none}
+  .rtleave.holiday-controls{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);align-items:end;gap:8px}
+  .holiday-sample{align-self:center;font-size:12px}
   .offnote{grid-column:4;font-size:11px;text-align:right;padding:0}
   .rotarow.multi>small{grid-column:2/-1}
   .weekmove,.weektools .scope{width:100%;justify-content:space-between}

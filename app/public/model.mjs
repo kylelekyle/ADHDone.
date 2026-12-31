@@ -1,10 +1,11 @@
 import { addDays, calculateShift, suggestedBreak, wallTime, dateInZone, timeInZone } from './pay.mjs';
+import { holidayPay, holidayRates } from './holiday.mjs';
 import { normaliseCode, niCategories, estimatePay, periodFor as taxPeriodFor, payPeriodForMonth } from './tax.mjs';
 
 export const defaults = {
   name: '', zone: 'Etc/GMT', currency: 'GBP', cycle: 'monthly', anchor: '2026-01-05',
   taxCode: '1257L', ni: 'A', rateCents: 0, breakMinutes: 30, breakAfterMinutes: 300, configured: false,
-  cycleDays: 21, monthStart: 1, cutoffDay: 25, payDay: 28, holidayCents: null, sspCents: null,
+  cycleDays: 21, monthStart: 1, cutoffDay: 25, payDay: 28, autoHoliday: true, holidayCents: null, sspCents: null,
   averageCents: null, qualifyingDays: 5, offDates: [],
 };
 export const cycles = {monthly: 'Monthly', payday: 'Custom monthly dates', weekly: 'Weekly', fortnightly: 'Fortnightly', fourweekly: 'Every four weeks', custom: 'Every N days'};
@@ -35,6 +36,21 @@ function oneOf(value, allowed) {
 }
 export const periodFor = taxPeriodFor;
 export function workDay(row) { return !row.kind || row.kind === 'work'; }
+
+// Only replace rows that changed. The server uses object identity to avoid
+// rewriting the rest of the rota, and a week edit needs just one history scan.
+export function repriceHolidays(state, now = Date.now()) {
+  let rates, shifts;
+  for (const [index, row] of state.shifts.entries()) {
+    if (row.kind !== 'holiday' || !(row.autoHoliday === 1 || row.autoHoliday === true)) continue;
+    rates ??= holidayRates(state.shifts, state.settings, now);
+    const {leaveCents, holidaySource} = holidayPay(rates(row.date), state.settings.holidayCents);
+    if (row.leaveCents === leaveCents && row.holidaySource === holidaySource) continue;
+    shifts ??= state.shifts.slice();
+    shifts[index] = {...row, leaveCents, holidaySource};
+  }
+  return shifts ? {...state, shifts} : state;
+}
 
 // Day rate for one eligible 2026/27 qualifying day, before any weekly rounding.
 export function dailySSP(averageCents, qualifyingDays) {
@@ -180,7 +196,7 @@ function saveWeek(state, data, makeId, now) {
     }
     if(original) next={...next,shifts:[...next.shifts,original]};
     try {
-      next=changeState(next,{type:'save',collection:'shifts',
+      next=applyChange(next,{type:'save',collection:'shifts',
         id:row.id||undefined,data:{...row,copies:1}},makeId,now);
     } catch (error) {
       if(error instanceof RangeError)throw new RangeError(row.date+' · '+error.message);
@@ -191,6 +207,11 @@ function saveWeek(state, data, makeId, now) {
 }
 
 export function changeState(state, command, makeId, now = Date.now()) {
+  const next = applyChange(state, command, makeId, now);
+  return repriceHolidays(next, now);
+}
+
+function applyChange(state, command, makeId, now) {
   const {type, collection, data:d, id} = command;
   // The server stores a single undo in the profile. An intervening planner
   // edit can remove a linked shift or change its alarm, so discard it first.
@@ -208,9 +229,15 @@ export function changeState(state, command, makeId, now = Date.now()) {
   }
   if (type === 'preset') {
     const key=oneOf(d?.key,['early','late','night','holiday','ssp']);
-    if(key==='holiday'||key==='ssp'){
+    if(key==='holiday'){
+      const autoHoliday=d.autoHoliday===undefined ? false : oneOf(d.autoHoliday,[true,false]);
+      const holidayCents=autoHoliday && d.leaveCents===undefined ? settings.holidayCents :
+        autoHoliday && d.leaveCents===null ? null : num(d.leaveCents,0,10000000,'gross pay for this day');
+      return {...state,settings:{...settings,autoHoliday,holidayCents}};
+    }
+    if(key==='ssp'){
       const leaveCents=num(d.leaveCents,0,10000000,'gross pay for this day');
-      return {...state,settings:{...settings,[key+'Cents']:leaveCents}};
+      return {...state,settings:{...settings,sspCents:leaveCents}};
     }
     const {start,end}=d;
     const rateCents=d.rateCents===null ? null : num(d.rateCents,0,10000000,'hourly rate');
@@ -233,6 +260,7 @@ export function changeState(state, command, makeId, now = Date.now()) {
       monthStart:num(d.monthStart??settings.monthStart,1,31,'monthly start day'),
       cutoffDay:num(d.cutoffDay??settings.cutoffDay??defaults.cutoffDay,1,31,'last day of the pay period'),
       payDay:num(d.payDay??settings.payDay??defaults.payDay,1,31,'payday'),
+      autoHoliday:d.autoHoliday===undefined ? settings.autoHoliday : oneOf(d.autoHoliday,[true,false]),
       holidayCents:optMoney('holidayCents','holiday pay'), sspCents:optMoney('sspCents','SSP'),
       averageCents:optMoney('averageCents','average weekly earnings'),
       qualifyingDays:num(d.qualifyingDays??settings.qualifyingDays,1,7,'qualifying days'),
@@ -300,10 +328,16 @@ export function changeState(state, command, makeId, now = Date.now()) {
     if (collection === 'shifts') {
       const kind=oneOf(d.kind??'work',['work','holiday','ssp']);
       if (kind!=='work') {
-        return {...base,kind,date,leaveCents:num(d.leaveCents,0,10000000,'gross pay for this day'),
+        // Older clients supply an explicit amount for every manual holiday.
+        // Ignore even a supplied amount in automatic mode until the full batch is ready.
+        const autoHoliday=kind==='holiday' && (d.autoHoliday===undefined
+          ? !Object.hasOwn(d,'leaveCents') && settings.autoHoliday
+          : oneOf(d.autoHoliday,[true,false,1,0]));
+        const leaveCents=autoHoliday ? 0 : num(d.leaveCents,0,10000000,'gross pay for this day');
+        return {...base,kind,date,leaveCents,autoHoliday:autoHoliday ? 1 : 0,
           start:null,end:null,rateCents:0,breakMinutes:0,autoBreak:0};
       }
-      const shift = {...base, kind, date, start:d.start, end:d.end,leaveCents:null,
+      const shift = {...base, kind, date, start:d.start, end:d.end,leaveCents:null,autoHoliday:0,
         rateCents:num(d.rateCents,0,10000000,'hourly rate'), breakMinutes:d.breakMinutes,autoBreak:(d.autoBreak===true||d.autoBreak===1)?1:0};
       if (shift.autoBreak) shift.breakMinutes=suggestedBreak(shift,settings);
       return shift;

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { changeState, defaults, collections } from './public/model.mjs';
+import { changeState, repriceHolidays, defaults, collections } from './public/model.mjs';
 import { processSms, smsConfigured } from './sms.mjs';
 import { calendarIcs, shiftsCsv } from './exports.mjs';
 
@@ -31,6 +31,8 @@ const shiftColumns = db.prepare('PRAGMA table_info(shifts)').all().map(c=>c.name
 if(!shiftColumns.includes('kind')) db.exec("ALTER TABLE shifts ADD COLUMN kind TEXT DEFAULT 'work'");
 if(!shiftColumns.includes('leaveCents')) db.exec("ALTER TABLE shifts ADD COLUMN leaveCents INTEGER");
 if(!shiftColumns.includes('autoBreak')) db.exec("ALTER TABLE shifts ADD COLUMN autoBreak INTEGER DEFAULT 0");
+// Existing leave, including a manual £0 day, keeps the original amount.
+if(!shiftColumns.includes('autoHoliday')) db.exec("ALTER TABLE shifts ADD COLUMN autoHoliday INTEGER NOT NULL DEFAULT 0 CHECK(autoHoliday IN (0,1))");
 const fields = db.prepare('PRAGMA table_info(reminders)').all().map(c=>c.name);
 if(!fields.includes('shiftId')) db.exec('ALTER TABLE reminders ADD COLUMN shiftId TEXT');
 if(!fields.includes('leadMinutes')) db.exec('ALTER TABLE reminders ADD COLUMN leadMinutes INTEGER');
@@ -46,26 +48,36 @@ for (const name of collections) {
     columns
   };
 }
-function readState() {
+function loadRecords() {
   const {value, revision} = db.prepare('SELECT * FROM profile WHERE id=1').get();
   const state = {settings:{...defaults, ...JSON.parse(value)}, revision, push:smsConfigured()};
   for (const name of collections) state[name] = tables[name].list.all();
   return state;
 }
+function readState() {
+  // A shift may have finished or a new week started since the last edit.
+  return repriceHolidays(loadRecords());
+}
 
 function write(command) {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const before = readState();
+    // changeState prices the final rota once, including every day of a batch.
+    const before = loadRecords();
     if(command.revision !== before.revision) throw new HttpError(409,'Your planner changed on another device. Refresh and try again.');
     const after = changeState(before, command, randomUUID);
     for (const key of collections) {
       if (before[key] === after[key]) continue;
       const {del, put, columns} = tables[key];
-      const unchanged = new Set(before[key]);
-      const keep = new Set(after[key].map(r=>r.id));
-      for (const row of before[key]) if (!keep.has(row.id)) del.run(row.id);
-      for (const row of after[key]) if (!unchanged.has(row)) put.run(...columns.map(c=>row[c] ?? null));
+      const previous = new Map(before[key].map(row=>[row.id,row]));
+      for (const row of after[key]) {
+        const old = previous.get(row.id);
+        previous.delete(row.id);
+        // Derived fields such as holidaySource never trigger a database write.
+        if (old === row || (old && columns.every(c=>row[c] === old[c]))) continue;
+        put.run(...columns.map(c=>row[c] ?? null));
+      }
+      for (const id of previous.keys()) del.run(id);
     }
     db.prepare('UPDATE profile SET value=?, revision=revision+1 WHERE id=1').run(JSON.stringify(after.settings));
     db.exec('COMMIT');
@@ -83,7 +95,7 @@ const sessions = new Map();
 const attempts = new Map();
 const hash = input => createHash('sha256').update(input).digest();
 const staticFiles = new Map();
-for (const name of ['index.html','app.mjs','model.mjs','tax.mjs','pay.mjs','style.css','dark.css','hills.svg','mark.svg']) {
+for (const name of ['index.html','app.mjs','model.mjs','holiday.mjs','tax.mjs','pay.mjs','style.css','dark.css','hills.svg','mark.svg']) {
   const type = ({html:'text/html',css:'text/css',mjs:'text/javascript',svg:'image/svg+xml'})[name.split('.').pop()];
   staticFiles.set(name==='index.html'?'/':'/'+name, {body:readFileSync(new URL('./public/'+name, import.meta.url)),type});
 }

@@ -15,6 +15,19 @@ Short months use the last available day. Payday follows the next month if its se
 
 Existing weekly, fortnightly, four-weekly, monthly and fixed-length settings keep their previous behaviour. Pay is an estimate using [2026/27 UK figures](https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027), calculated per period. Check your payslip for deductions and leave entitlements.
 
+## Automatic holiday pay
+
+Choose **Holiday** in the rota or shift editor. New holidays use your shift average by default. **Settings → Paid leave** shows today's estimate, the number of weeks used and an optional fallback rate. You can change the default there or in the Holiday preset.
+
+- ADHDone. uses the last 52 complete Sunday–Saturday weeks with paid work, looking back up to 104 weeks. If you have fewer, each logged week counts once. If you only have shifts in the current week, you get a provisional daily estimate.
+- Each day of leave uses earlier completed work only. For future holidays the estimate updates as you work. Corrections to past shifts update affected estimates, including pay totals and exports.
+- The daily estimate divides gross work earnings by distinct work dates. Each shift uses its recorded rate and paid minutes after breaks. Split shifts on one date count as one day. Overnight work belongs to its start date. SSP, holiday entries, unpaid time and future shifts stay out of the average.
+- Without eligible shifts or a fallback, a holiday stays pending and adds nothing to pay totals. You can still save it and add earlier shifts later.
+
+Existing manual amounts stay fixed. To recalculate one, open **Rota → Shift log by pay period**, select the holiday, tick **Use my shift average** and save. Untick it to enter a confirmed amount.
+
+[UK guidance](https://www.gov.uk/holiday-entitlement-rights/holiday-pay) covers a week's pay. The daily figure here estimates one typical worked day. Your employer may convert weeks to days differently or include other payments, such as regular overtime or commission, that aren't in your shift log.
+
 ## Upgrading an existing home installation
 
 Back up the planner volume and keep the original Compose settings for rollback. Wait for a successful image build. In **the existing project**, change just the app service.

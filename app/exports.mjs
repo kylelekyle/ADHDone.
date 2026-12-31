@@ -97,7 +97,7 @@ export function shiftsCsv({ shifts, settings }) {
         pay.minutes, shift.breakMinutes, pay.paidMinutes, (pay.paidMinutes / 60).toFixed(4)];
     const row = [
       csvText(shift.title), shift.date, ...timing, csvText(settings.currency ?? 'GBP'),
-      leave ? '' : decimal(shift.rateCents), decimal(pay.grossCents),
+      leave ? '' : decimal(shift.rateCents), shift.holidaySource === 'pending' ? '' : decimal(pay.grossCents),
     ];
     if (includeType) row.push(leave ?? 'Work');
     rows.push(row.join(','));

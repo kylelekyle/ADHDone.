@@ -1,4 +1,5 @@
 import { addDays, dateInZone, timeInZone, wallTime, calculateShift, suggestedBreak } from './pay.mjs';
+import { holidayRates, holidayPay } from './holiday.mjs';
 import { taxCodes, niCategories, periodOffset, payPeriodForMonth } from './tax.mjs';
 import { defaults, groups, cycles, freshState, changeState, finances, reminderClock, monthPay, dailySSP, workDay, periodFor } from './model.mjs';
 
@@ -273,12 +274,51 @@ function rangeBar(fin){
   const text=s.cycle==='monthly'&&s.monthStart===1?pretty(fin.first,{month:'long',year:'numeric'}):pretty(fin.first)+' – '+pretty(fin.last,{day:'numeric',month:'short',year:'numeric'});
   return `<div class="rangeline">${click('period:-1',ico('left'),'icon','Previous pay period')}<h2>${text}</h2>${click('period:1',ico('right'),'icon','Next pay period')}${offset?click('period:0','Current','link'):''}</div>`;
 }
+const usesAverage=r=>r.kind==='holiday'&&!!r.autoHoliday;
+const leaveLabel=s=>({average:'Shift average',fallback:'Fallback rate',pending:'Needs shifts'})[s.holidaySource]||'Day rate';
+
+// Use the draft as it will be saved, including a work shift changed to a day off.
+// Delay building the history until the view actually contains an automatic holiday.
+function draftRates(rows=[]){
+  let rates;
+  return date=>{
+    if(!rates){
+      const replaced=new Set(rows.filter(r=>r.id).map(r=>r.id));
+      const shifts=state.shifts.filter(s=>!replaced.has(s.id));
+      for(const row of rows){
+        if(row.kind!=='work'||row.rateCents==null)continue;
+        try{
+          const work={...row};
+          if(work.autoBreak)work.breakMinutes=suggestedBreak(work,state.settings);
+          calculateShift(work,state.settings);
+          shifts.push(work);
+        }catch{ /* The weekly editor flags incomplete work entries separately. */ }
+      }
+      rates=holidayRates(shifts,state.settings);
+    }
+    return rates(date);
+  };
+}
+function previewLeave(row,rates){
+  return usesAverage(row)?{...row,...holidayPay(rates(row.date),state.settings.holidayCents)}:row;
+}
+function sampleSize(rate){
+  if(!rate.days)return 'No earlier paid shifts';
+  const weeks=rate.partial?'First week · provisional':rate.weeks+' of 52 paid weeks';
+  return weeks+' · '+rate.days+' day'+(rate.days===1?'':'s')+' worked';
+}
+function holidaySummary(rate,fallback){
+  const {leaveCents,holidaySource}=holidayPay(rate,fallback);
+  const text=holidaySource==='pending'?'Awaiting shifts':money(leaveCents)+' / day';
+  const label=holidaySource==='fallback'?'Fallback rate':'Holiday estimate';
+  return `<span>${label}</span><strong>${text}</strong><small>${sampleSize(rate)}${rate.weeklyCents==null?'':' · '+money(rate.weeklyCents)+'/week'}</small>`;
+}
 function shiftRow(s){
   const t=calculateShift(s,state.settings);
   if(!workDay(s))return `<button type="button" class="row shift leave" data-act="edit:shifts:${s.id}">
     <span class="calbox"><small>${pretty(s.date,{month:'short'})}</small><b>${+s.date.slice(8)}</b></span>
     <span class="rowtext"><strong>${esc(s.title)}</strong><small>${s.kind==='holiday'?'Annual leave':'Sick leave'}</small></span>
-    <span class="rowtext end"><strong>${money(t.grossCents)}</strong><small>Day rate</small></span>${ico('right',17)}</button>`;
+    <span class="rowtext end"><strong>${s.holidaySource==='pending'?'Pending':money(t.grossCents)}</strong><small>${leaveLabel(s)}</small></span>${ico('right',17)}</button>`;
   return `<button type="button" class="row shift" data-act="edit:shifts:${s.id}">
     <span class="calbox"><small>${pretty(s.date,{month:'short'})}</small><b>${+s.date.slice(8)}</b></span>
     <span class="rowtext"><strong>${esc(s.title)}</strong><small>${s.start} – ${s.end}${t.overnight?' (+1 day) '+ico('moon',13):''}${s.series?ico('repeat',14):''}</small></span>
@@ -310,7 +350,7 @@ function entryFromPreset(key,date){
   if(saved.length>1)throw new RangeError('This day has multiple shifts. Edit them separately in the shift log.');
   const row={date,id:saved[0]?.id};
   if(key==='clear'||key==='off')return {...row,off:key==='off'};
-  if(!patterns[key])return {...row,kind:key,title:typeNames[key],leaveCents:state.settings[key+'Cents']};
+  if(!patterns[key])return {...row,kind:key,title:typeNames[key],autoHoliday:key==='holiday'&&state.settings.autoHoliday,leaveCents:state.settings[key+'Cents']};
   const {start,end,rateCents}=patternFor(key);
   const work={...row,title:presetNames[key]+' shift',kind:'work',start,end,
     autoBreak:true,rateCents:rateCents??(state.settings.rateCents||null)};
@@ -322,7 +362,9 @@ function presetInfo(key){
   const editable=click('presetEdit',ico('edit',14)+'Edit preset','link');
   const leave=state.settings[key+'Cents'];
   let text;
-  if(!patterns[key])text=(key==='ssp'?'Sick leave':'Paid leave')+' · '+(leave==null?'Set a day rate':money(leave)+' per day');
+  if(key==='holiday'&&state.settings.autoHoliday){
+    text='Shift average · Calculated for each date';
+  }else if(!patterns[key])text=(key==='ssp'?'Sick leave':'Paid leave')+' · '+(leave==null?'Set a day rate':money(leave)+' per day');
   else{
     const {start,end,rateCents}=patternFor(key);
     const shift={date:weekStart(),start,end,rateCents:rateCents??(state.settings.rateCents||null)};
@@ -339,9 +381,9 @@ function presetEditor(){
   const body=pattern?
     field('Start time',input('start',pattern.start,'required','time'))+field('End time',input('end',pattern.end,'required','time'))+
     field('Hourly rate (£)',amount('rate',poundField(pattern.rateCents),!rate),'wide'):
-    field(typeLabel(key)+' per day (£)',amount('leave',poundField(state.settings[key+'Cents'])),'wide');
+    key==='holiday'?holidayDefaults('leave'):field(typeLabel(key)+' per day (£)',amount('leave',poundField(state.settings[key+'Cents'])),'wide');
   pop.innerHTML=`<form id="presetform">${dialogHead(presetNames[key]+' preset')}
-    <div class="fields">${body}</div><p class="hint">${pattern?(rate?'Leave the rate blank to use your usual '+money(rate)+'/hr. ':'')+'Breaks follow your shift defaults.':'This updates your daily rate in Settings.'} Changes apply the next time you use this preset.</p>
+    <div class="fields">${body}</div><p class="hint">${pattern?(rate?'Leave the rate blank to use your usual '+money(rate)+'/hr. ':'')+'Breaks follow your shift defaults.':'This also updates your paid leave settings.'} ${key==='holiday'?'The fallback applies to automatic holidays without earlier shifts. Fixed rates stay unchanged.':'Changes apply to new entries.'}</p>
     ${formError}<div class="dialogfoot"><span></span>${click('close','Cancel','btn plain')}${saveBtn('Save preset')}</div></form>`;
   pop.showModal();
 }
@@ -350,6 +392,7 @@ function presetKey(shift){
   return Object.keys(patterns).find(k=>patternFor(k).start===shift.start&&patternFor(k).end===shift.end)||'work';
 }
 function rotaGrid(){
+  const rates=draftRates(Object.values(rotaChanges));
   let gross=0,minutes=0,count=0,leave=0;
   const cells=days(weekStart(),7).map(date=>{
     const change=rotaChanges[date];
@@ -357,8 +400,10 @@ function rotaGrid(){
     const off=change?change.off:state.settings.offDates?.includes(date);
     const key=rows.length>1?'multi':rows.length?presetKey(rows[0]):off?'off':'clear';
     const label=key==='multi'?rows.length+' shifts':key==='work'?rows[0].title:key==='clear'?'Empty':presetNames[key];
-    let dayGross=0;
-    for(const row of rows){
+    let dayGross=0,pending=false;
+    for(const entry of rows){
+      const row=previewLeave(entry,rates);
+      pending ||= row.holidaySource==='pending';
       const t=calculateShift(row,state.settings);
       dayGross+=t.grossCents;
       minutes+=t.paidMinutes;
@@ -367,7 +412,7 @@ function rotaGrid(){
     gross+=dayGross;
     const info=rows.map(r=>r.title+(workDay(r)?' '+r.start+'–'+r.end:'')).join(', ')||label;
     const desc=pretty(date,{weekday:'long',day:'numeric',month:'long'})+', '+info+'. Apply '+presetNames[selectedPreset];
-    return click('slot:'+date,`<small>${pretty(date,{weekday:'short'})}</small><strong>${+date.slice(8)}</strong><span class="shiftname">${esc(label)}</span><small>${rows.length?money(dayGross):'—'}</small>`,
+    return click('slot:'+date,`<small>${pretty(date,{weekday:'short'})}</small><strong>${+date.slice(8)}</strong><span class="shiftname">${esc(label)}</span><small>${pending?'Pending':rows.length?money(dayGross):'—'}</small>`,
       'slot p-'+key+(change?' changed':''),desc);
   });
   return `<div class="slots">${cells.join('')}</div>
@@ -409,7 +454,7 @@ function paintDay(date){
   const row=entryFromPreset(selectedPreset,date);
   if(row.off!==undefined){
     if(!row.id&&!rotaChanges[date]&&row.off===!!state.settings.offDates?.includes(date))return;
-  }else{
+  }else if(!usesAverage(row)){
     if((workDay(row)?row.rateCents:row.leaveCents)==null){presetEditor();return;}
     calculateShift(row,state.settings);
   }
@@ -435,6 +480,7 @@ function monthlyBreakdown(m,i){
   <small>Estimated take-home</small>
   <div class="total">${money(m.netCents)}</div>
   ${stat('Gross pay',m.grossCents)}
+  ${state.shifts.some(s=>s.holidaySource==='pending'&&s.date>=m.first&&s.date<=m.last)?'<p class="hint">Pending holiday pay is excluded. Add earlier shifts or enter a day rate.</p>':''}
   <details id="month-${i}"><summary>Show deductions</summary>${stat('Income tax',m.taxCents)}${stat('National Insurance',m.niCents)}</details>
   </section>`;
 }
@@ -545,6 +591,24 @@ function sspHint(form,apply=false){
   target.innerHTML=`<span>Estimated day rate <b>${money(suggested)}</b></span>${click('useSSP','Use this rate','link')}`;
   if(apply)form.elements.sspRate.value=poundField(suggested);
 }
+function holidayToggle(enabled,label){
+  return `<label class="checkline holiday-toggle wide"><input name="autoHoliday" type="checkbox" ${enabled?'checked':''}>${label}</label>`;
+}
+const holidayRateLabel=auto=>auto?'Fallback per day (£)':'Holiday per day (£)';
+function holidayDefaults(name){
+  const s=state.settings;
+  return `${holidayToggle(s.autoHoliday,'Calculate new holidays from shifts')}
+    <div class="holiday-estimate calc wide" aria-live="polite" ${s.autoHoliday?'':'hidden'}>${holidaySummary(draftRates()(nowDay()),s.holidayCents)}</div>
+    ${field(holidayRateLabel(s.autoHoliday),amount(name,poundField(s.holidayCents),name==='leave'&&!s.autoHoliday),'holiday-default')}`;
+}
+function updateHolidayDefaults(form){
+  const enabled=form.elements.autoHoliday.checked,field=form.querySelector('.holiday-default');
+  field.querySelector('span').textContent=holidayRateLabel(enabled);
+  const amount=field.querySelector('input'),box=form.querySelector('.holiday-estimate');
+  amount.required=form.id==='presetform'&&!enabled;
+  box.hidden=!enabled;
+  if(enabled)box.innerHTML=holidaySummary(draftRates()(nowDay()),amount.validity.valid?pence(amount.value):null);
+}
 function settingsPage(){
   const s=state.settings,other=!taxCodes.some(([c])=>c===s.taxCode);
   return `<form id="settings" class="columns settings"><div class="card">
@@ -569,9 +633,13 @@ function settingsPage(){
     ${field('Apply break at or above (hours)',input('breakHours',s.breakAfterMinutes/60,'min="0" max="24" step="0.25" required inputmode="decimal"','number'),'wide')}</div>
     <p class="hint">A 5-hour threshold includes shifts lasting exactly 5 hours. Set break minutes to 0 to switch it off, or override the break on any day.</p>
     <h2 class="subhead">Paid leave</h2>
-    <div class="fields">${field('Holiday per day (£)',amount('holidayRate',poundField(s.holidayCents),false))}
+    <div class="fields">${holidayDefaults('holidayRate')}
     ${field('SSP per day (£)',amount('sspRate',poundField(s.sspCents),false))}</div>
-    <p class="hint">Optional gross amounts for a full day. Enter your employer’s rates or adjust the amount for each entry.</p>
+    <p class="hint">The optional fallback covers dates with no earlier shifts. You can override any day on the rota.</p>
+    <details class="ssptool"><summary>How holiday pay is estimated</summary>
+    <p class="hint">For each holiday, we divide gross shift pay after unpaid breaks by the number of days worked. Split shifts count as one day. Overnight shifts count on their start date.</p>
+    <p class="hint">We use up to 52 paid Sunday–Saturday weeks from the last 104. We skip weeks without work, holidays and SSP. During your first week we use finished shifts provisionally.</p>
+    <p class="hint">Future estimates update as you work. Your employer may count other pay or calculate a day differently. <a href="https://www.gov.uk/holiday-entitlement-rights/holiday-pay" rel="noreferrer" target="_blank">UK holiday pay guide</a></p></details>
     <details class="ssptool"><summary>Estimate my SSP daily rate</summary>
     <div class="fields">${field('Avg. weekly pay (£)',amount('average',poundField(s.averageCents),false))}
     ${field('Qualifying days / week',select('qualifyingDays',Array.from({length:7},(_,i)=>[i+1,String(i+1)]),s.qualifyingDays))}</div>
@@ -637,7 +705,7 @@ const autoEnabled=row=>row.autoBreak===true||row.autoBreak===1;
 function initialDay(date,kind='work'){
   const s=state.settings;
   return {kind,date,title:typeNames[kind],start:'09:00',end:'17:00',rateCents:s.rateCents||null,
-    autoBreak:true,breakMinutes:s.breakMinutes,leaveCents:kind==='ssp'?s.sspCents:s.holidayCents};
+    autoBreak:true,breakMinutes:s.breakMinutes,autoHoliday:kind==='holiday'&&s.autoHoliday,leaveCents:kind==='ssp'?s.sspCents:s.holidayCents};
 }
 function scopeToggle(weekly){
   return `<div class="tabs scope">${click('scope:day','One day','tab'+(weekly?'':' selected'))}${click('scope:week','Whole week','tab'+(weekly?' selected':''))}</div>`;
@@ -654,10 +722,12 @@ function dayEditor(source){
    ${work?field('Shift name',input('title',s.title,'required maxlength="80"'),'wide')+field('Start time',input('start',s.start,'required','time'))+
      field('End time',input('end',s.end,'required','time'))+
      field('Hourly rate (£)',amount('rate',poundField(s.rateCents)))+field('Unpaid break (min)',input('breakMinutes',s.breakMinutes,'required min="0" max="1439" inputmode="numeric"','number')):
-     field(typeLabel(s.kind)+' for this day (£)',amount('leave',poundField(s.leaveCents)),'wide')}
+     (s.kind==='holiday'?holidayToggle(usesAverage(s),'Use my shift average'):'')+
+     field(typeLabel(s.kind)+' for this day (£)',amount('leave',poundField(usesAverage(s)&&s.holidaySource==='pending'?null:s.leaveCents)),'wide manual-leave')}
   </div>
   ${work?`<label class="checkline auto"><input name="autoBreak" type="checkbox" ${autoEnabled(s)?'checked':''}>Auto break · ${state.settings.breakMinutes} min at ${hours(state.settings.breakAfterMinutes)} or more</label>`:
-    `<p class="hint">Enter the gross amount. No break is deducted.${s.kind==='ssp'?' To estimate the daily rate, use Settings → Paid leave.':''}</p>`}
+    s.kind==='ssp'?'<p class="hint">Enter the gross amount, or estimate it in Settings → Paid leave.</p>':
+    '<p class="hint holiday-note"></p>'}
   <div class="calc" aria-live="polite"></div>
   <div class="fields repeatblock">
   ${work?field('Shift reminder',select('alertMinutes',[[-1,'Off'],[0,'At start'],[15,'15 min before'],[30,'30 min before'],[60,'1 hour before'],[120,'2 hours before']],reminder)):''}
@@ -675,7 +745,7 @@ function dayEditor(source){
 function singleValues(form){
   const v=Object.fromEntries(new FormData(form));
   const data={date:v.date,kind:v.kind,title:v.title||typeNames[v.kind],every:+v.every||0,copies:+v.every?+v.copies:1};
-  if(!workDay(data))return {...data,leaveCents:pence(v.leave)};
+  if(!workDay(data))return {...data,autoHoliday:v.kind==='holiday'&&!!v.autoHoliday,leaveCents:pence(v.leave)};
   return {...data,alertMinutes:+v.alertMinutes,sms:!!v.sms,start:v.start,end:v.end,breakMinutes:+v.breakMinutes,rateCents:pence(v.rate),autoBreak:!!v.autoBreak};
 }
 function updateDayKind(form){
@@ -689,7 +759,18 @@ function calcPreview(form){
   const box=form.querySelector('.calc');
   if(!box)return;
   try {
+    const toggle=form.elements.autoHoliday;
+    if(toggle){
+      form.querySelector('.manual-leave').hidden=form.elements.leave.disabled=toggle.checked;
+      form.querySelector('.holiday-note').textContent=toggle.checked?
+        'Each date updates from earlier shifts. Untick to enter a fixed amount.':'Enter the gross pay for this day. It will stay fixed.';
+    }
     const data=singleValues(form);
+    if(usesAverage(data)){
+      const rate=draftRates([{...data,id:form.dataset.id}])(data.date);
+      box.innerHTML=holidaySummary(rate,state.settings.holidayCents);
+      return;
+    }
     if(data.autoBreak){
       data.breakMinutes=suggestedBreak(data,state.settings);
       form.elements.breakMinutes.value=data.breakMinutes;
@@ -745,12 +826,17 @@ function rotaRow(r,i){
   if(r.kind==='work'){
     slots=time('start','Start')+time('end','End')+price('rate',r.rateCents,'£ / hour','rtrate')+
       field('Break (min)',input('breakMinutes',r.breakMinutes,'min="0" max="1439" required inputmode="numeric"','number'),'rtbreak');
-  }else if(!['empty','off'].includes(r.kind))slots=price('leave',r.leaveCents,typeLabel(r.kind)+' (£)','rtleave');
+  }else if(r.kind==='holiday'){
+    const mode=select('holidayMode',[['auto','Shift average'],['manual','Fixed rate']],usesAverage(r)?'auto':'manual');
+    slots=`<div class="rtleave holiday-controls">${field(day+' holiday pay',mode)}
+      ${usesAverage(r)?'<small class="holiday-sample"></small>':price('leave',r.leaveCents,'Gross (£)','')}</div>`;
+  }else if(r.kind==='ssp')slots=price('leave',r.leaveCents,typeLabel(r.kind)+' (£)','rtleave');
   return `<div class="rotarow ${r.kind}" data-index="${i}">${d}${kind}${slots||`<small class="offnote">${r.id?'Will remove this entry':r.kind==='off'?'Day off':'No shift'}</small>`}
     <div class="rowtotal"></div>${r.kind==='empty'?'':copy}</div>`;
 }
 function weekTotals(){
   const form=pop.querySelector('#weekform');
+  const rates=draftRates(weekRows.filter(r=>r.changed));
   let gross=0,paid=0,work=0,leave=0,missing=0;
   for(const [i,r] of weekRows.entries()){
     if(r.kind==='off'||r.kind==='empty')continue;
@@ -761,11 +847,13 @@ function weekTotals(){
           item.breakMinutes=suggestedBreak(item,state.settings);
           box.querySelector('[name=breakMinutes]').value=item.breakMinutes;
         }
-        const t=calculateShift(item,state.settings);
+        const priced=previewLeave(item,rates);
+        if(!r.saved&&usesAverage(item))box.querySelector('.holiday-sample').textContent=sampleSize(rates(item.date));
+        const t=calculateShift(priced,state.settings);
         gross+=t.grossCents;
         paid+=t.paidMinutes;
         workDay(item)?work++:leave++;
-        if(!r.saved)box.querySelector('.rowtotal').innerHTML=`<strong>${money(t.grossCents)}</strong><small>${workDay(r)?(t.overnight?'+1 day · ':'')+hours(t.paidMinutes):'Leave'}</small>`;
+        if(!r.saved)box.querySelector('.rowtotal').innerHTML=`<strong>${usesAverage(r)&&priced.holidaySource==='pending'?'Pending':money(t.grossCents)}</strong><small>${workDay(r)?(t.overnight?'+1 day · ':'')+hours(t.paidMinutes):usesAverage(r)?(priced.holidaySource==='fallback'?'Fallback':'Auto'):'Leave'}</small>`;
       }catch{
         missing++;
         if(!r.saved)box.querySelector('.rowtotal').textContent='—';
@@ -784,6 +872,10 @@ function changeDay(el){
     const original=state.shifts.find(s=>s.id===r.id);
     const base=original&&original.kind===el.value?original:initialDay(r.date,el.value);
     setDay(i,{...base,kind:el.value,id:r.id,changed:true});
+  }else if(el.name==='holidayMode'){
+    const {holidaySource,...draft}=r;
+    if(usesAverage(r)&&holidaySource==='pending')draft.leaveCents=null;
+    setDay(i,{...draft,autoHoliday:el.value==='auto',changed:true});
   }else{
     if(el.name==='breakMinutes'){r.autoBreak=false;r.breakMinutes=+el.value;}
     else if(el.name==='rate')r.rateCents=pence(el.value);
@@ -839,7 +931,7 @@ async function saveWeek(){
   const entries=weekRows.filter(r=>r.changed).map(r=>{
     if(r.kind==='off'||r.kind==='empty')return {id:r.id,date:r.date,off:r.kind==='off'};
     const {id,date,title,kind,start,end,breakMinutes,rateCents,leaveCents,alertMinutes,sms}=r;
-    return {id,date,title,kind,start,end,breakMinutes,rateCents,leaveCents,alertMinutes,sms,autoBreak:autoEnabled(r)};
+    return {id,date,title,kind,start,end,breakMinutes,rateCents,leaveCents,alertMinutes,sms,autoBreak:autoEnabled(r),autoHoliday:usesAverage(r)};
   });
   await commitWeek(weekRows[0].date,entries);
 }
@@ -1010,6 +1102,7 @@ document.addEventListener('input',e=>{
     if(el.name==='kind'){updateDayKind(form);return}
     if(el.name==='breakMinutes')form.elements.autoBreak.checked=false;
   }
+  if(['settings','presetform'].includes(form.id)&&form.elements.autoHoliday&&['autoHoliday','holidayRate','leave'].includes(el.name))updateHolidayDefaults(form);
   if(el.name==='taxList')form.querySelector('.custom').hidden=el.value!=='other';
   if(['settings','payDates'].includes(form.id)&&el.closest('.paydates'))updatePayDates(form,el.name);
   if(form.id==='settings'){
@@ -1050,11 +1143,12 @@ document.addEventListener('submit',async e=>{
     if(f.id==='settings'){
       const data={...val,cutoffDay:+(val.cutoffDay||state.settings.cutoffDay),payDay:+(val.payDay||state.settings.payDay),rateCents:Math.round(+val.rate*100),breakMinutes:+val.breakMinutes,taxCode:val.taxList==='other'?val.taxCode:val.taxList,
         breakAfterMinutes:Math.round(+val.breakHours*60),cycleDays:+(val.cycleDays||state.settings.cycleDays),monthStart:+(val.monthStart||state.settings.monthStart),anchor:val.anchor||state.settings.anchor,
-        holidayCents:pence(val.holidayRate),sspCents:pence(val.sspRate),averageCents:pence(val.average),qualifyingDays:+val.qualifyingDays};
+        autoHoliday:!!val.autoHoliday,holidayCents:pence(val.holidayRate),sspCents:pence(val.sspRate),averageCents:pence(val.average),qualifyingDays:+val.qualifyingDays};
       await change({type:'settings',data},'Settings saved');
     }
     if(f.id==='presetform'){
       const data={key:selectedPreset,start:val.start,end:val.end,rateCents:pence(val.rate),leaveCents:pence(val.leave)};
+      if(selectedPreset==='holiday')data.autoHoliday=!!val.autoHoliday;
       await change({type:'preset',data},'Preset saved');
       return;
     }

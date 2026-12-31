@@ -121,7 +121,9 @@ export function calculateShift(shift, settings) {
   const { date, kind, leaveCents, breakMinutes, rateCents } = shift ?? {};
   const zone = settings?.zone;
   if (isLeave(kind)) {
-    if (!Number.isInteger(leaveCents) || leaveCents < 0 || leaveCents > 10_000_000) {
+    // The manual input cap is lower than a full day at the highest valid hourly rate.
+    const derived = kind === 'holiday' && (shift.autoHoliday === 1 || shift.autoHoliday === true);
+    if (!Number.isSafeInteger(leaveCents) || leaveCents < 0 || leaveCents > (derived ? 5_000_000_000 : 10_000_000)) {
       throw new RangeError('Enter gross leave pay from £0 to £100,000 with up to two decimals.');
     }
     // A local calendar day can span 23 or 25 hours. Its pay is independent

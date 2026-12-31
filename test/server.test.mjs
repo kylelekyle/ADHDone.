@@ -175,7 +175,7 @@ test('upgrading older shifts preserves manual unpaid breaks and previous setting
   assert.equal(settings.monthStart, 1);
   assert.deepEqual(shifts, [{
     id: 'old', title: 'Shop', series: '', date: '2026-07-06', start: '09:00', end: '17:00',
-    rateCents: 1400, breakMinutes: 20, kind: 'work', leaveCents: null, autoBreak: 0,
+    rateCents: 1400, breakMinutes: 20, kind: 'work', leaveCents: null, autoBreak: 0, autoHoliday: 0,
   }]);
   await change(session, { type: 'week', data: {
     start: '2026-07-06', entries: [{ ...shifts[0], end: '18:00' }],
@@ -184,6 +184,68 @@ test('upgrading older shifts preserves manual unpaid breaks and previous setting
   const restored = await login();
   assert.deepEqual(restored.state.shifts, [{ ...shifts[0], end: '18:00' }]);
   assert.equal(restored.state.revision, 9);
+});
+
+test('legacy holidays stay manual while automatic holidays follow corrected history across restarts and exports', async t => {
+  const {login, change, request, restart} = await planner(t, db => {
+    db.exec(`
+      CREATE TABLE shifts (id TEXT PRIMARY KEY, title TEXT, series TEXT, date TEXT,
+        start TEXT, end TEXT, rateCents INTEGER, breakMinutes INTEGER, kind TEXT, leaveCents INTEGER, autoBreak INTEGER);
+      INSERT INTO shifts VALUES ('old', 'Booked', '', '2024-07-10', NULL, NULL, 0, 0, 'holiday', 8800, 0);
+    `);
+  });
+  let session = await login();
+  const row = date => session.state.shifts.find(s => s.date === date);
+  const checkHolidays = (amount, source) => {
+    assert.equal(row('2024-07-10').autoHoliday, 0);
+    assert.equal(row('2024-07-10').leaveCents, 8800);
+    assert.equal(row('2024-07-10').holidaySource, undefined);
+    for (const date of ['2024-07-08', '2024-07-09']) {
+      const {autoHoliday, leaveCents, holidaySource} = row(date);
+      assert.deepEqual([autoHoliday, leaveCents, holidaySource], [1, amount, source]);
+    }
+  };
+  const save = {type:'save', collection:'shifts'};
+  const holiday = {date:'2024-07-08', kind:'holiday', title:'Annual leave', copies:2, every:1};
+  assert.equal(session.state.settings.autoHoliday, true);
+  await change(session, {...save, data:{...holiday, autoHoliday:'false'}}, 400);
+  await change(session, {...save, data:{...holiday, autoHoliday:true, leaveCents:99999}});
+  checkHolidays(0, 'pending');
+  await change(session, {type:'preset', data:{key:'holiday', autoHoliday:true, leaveCents:5000}});
+  checkHolidays(5000, 'fallback');
+  const worked = {...shift, date:'2024-07-01'};
+  await change(session, {...save, data:worked});
+  checkHolidays(11250, 'average');
+  const id = row(worked.date).id;
+  await change(session, {...save, id, data:{...worked, breakMinutes:60}});
+  checkHolidays(10500, 'average');
+  await restart();
+  session = await login();
+  checkHolidays(10500, 'average');
+  const {data} = await request('/api/shifts.csv', {cookie:session.cookie});
+  assert.equal(data.match(/,"GBP",,105\.00,Holiday/g)?.length, 2);
+  assert.ok(data.includes(',"GBP",,88.00,Holiday'));
+  await change(session, {type:'delete', collection:'shifts', id});
+  checkHolidays(5000, 'fallback');
+  await change(session, {type:'settings', data:{...session.state.settings, holidayCents:null}});
+  checkHolidays(0, 'pending');
+});
+
+test('reading a saved estimate refreshes stale amounts for the planner and CSV without an edit', async t => {
+  const {login, request} = await planner(t, db => {
+    db.exec(`
+      CREATE TABLE shifts (id TEXT PRIMARY KEY, title TEXT, series TEXT, date TEXT,
+        start TEXT, end TEXT, rateCents INTEGER, breakMinutes INTEGER, kind TEXT,
+        leaveCents INTEGER, autoBreak INTEGER, autoHoliday INTEGER);
+      INSERT INTO shifts VALUES ('work', 'Cover', '', '2024-07-01', '09:00', '14:00', 1200, 30, 'work', NULL, 1, 0);
+      INSERT INTO shifts VALUES ('leave', 'Leave', '', '2024-07-08', NULL, NULL, 0, 0, 'holiday', 0, 0, 1);
+    `);
+  });
+  const {state, cookie} = await login();
+  assert.equal(state.revision, 0);
+  assert.equal(state.shifts.find(row => row.id === 'leave').leaveCents, 5400);
+  assert.deepEqual((await request('/api/state', {cookie})).data, state);
+  assert.ok((await request('/api/shifts.csv', {cookie})).data.includes(',"GBP",,54.00,Holiday'));
 });
 
 test('older reminders gain private notes that survive a restart and stay out of exports', async t => {
@@ -271,7 +333,7 @@ test('the dark app shell and artwork are available on a new server', async t => 
   const html = (await request('/')).data;
   assert.match(html,/data-theme="dark"/);
   assert.ok(html.includes('<title>ADHDone.</title>'));
-  for(const path of ['style.css','dark.css','mark.svg','hills.svg','app.mjs','pay.mjs','tax.mjs','model.mjs']){
+  for(const path of ['style.css','dark.css','mark.svg','hills.svg','app.mjs','pay.mjs','tax.mjs','model.mjs','holiday.mjs']){
     const {data,headers} = await request('/'+path);
     assert.ok(data.length>50);
     assert.match(headers.get('content-type'),/^(text\/(css|javascript)|image\/svg\+xml)/);
@@ -297,6 +359,7 @@ test('rota patterns, day rates and days off persist without changing saved shift
   const {state} = await login();
   assert.deepEqual(state.settings.presets.night,night);
   assert.equal(state.settings.holidayCents,12500);
+  assert.equal(state.settings.autoHoliday,false);
   assert.equal(state.settings.sspCents,2465);
   assert.deepEqual(state.settings.offDates,['2026-07-08']);
   assert.equal(state.shifts[0].rateCents,shift.rateCents);
