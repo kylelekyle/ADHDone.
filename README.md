@@ -5,6 +5,12 @@ An ADHD'ers dream self host app
 
 A single-user planner for bringing shifts, reminders and UK pay estimates together at home. The interface starts in dark mode. Planner data lives in SQLite on your own machine.
 
+## Shift presets
+
+On **Rota**, use **+ Add preset** for a new work shift. Enter a name and times, choose a colour, and leave the hourly rate blank to use your usual rate. Overnight shifts and automatic breaks work the same way as other shifts.
+
+Select any button and choose **Edit preset** to rename it or **Remove** to take it off the rota. Built-in buttons, including Holiday, SSP, Off and Clear, are available again under **+ Add preset → Add back**. Removing a custom preset deletes that shortcut. Your saved shifts, reminders and unsaved week stay intact. The preset list is saved on the planner server.
+
 ## Pay dates
 
 Go to **Money → Set pay dates** or **Settings → Pay cycle → Custom monthly dates**. Pick a cutoff and payday. The start date tracks the day after the last cutoff. Changing the start date also moves the cutoff to keep each shift in exactly one period.

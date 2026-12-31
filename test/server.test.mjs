@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { listPresets } from '../app/public/model.mjs';
 
 const script = fileURLToPath(new URL('../app/server.mjs', import.meta.url));
 const shift = {
@@ -363,6 +364,37 @@ test('rota patterns, day rates and days off persist without changing saved shift
   assert.equal(state.settings.sspCents,2465);
   assert.deepEqual(state.settings.offDates,['2026-07-08']);
   assert.equal(state.shifts[0].rateCents,shift.rateCents);
+});
+
+test('custom and hidden rota buttons survive settings changes, restarts and stale requests', async t => {
+  const {login, change, restart} = await planner(t);
+  let session = await login();
+  const stale = await login();
+  const preset = data => ({ type:'preset', data });
+  const buttons = () => listPresets(session.state.settings);
+  const custom = { action:'add', name:'Saturday', colour:'early', start:'10:00', end:'16:00', rateCents:null };
+  await change(session, preset(custom));
+  const {key} = buttons().find(p => !p.builtin);
+  await change(session, preset({ action:'edit', key, name:'Saturday cover' }));
+  await change(session, preset({ action:'edit', key:'early', name:'Opening' }));
+  await change(session, preset({ action:'remove', key:'early' }));
+  await change(stale, preset({ action:'remove', key }), 409);
+  await change(session, preset({ ...custom, name:'opening' }), 400);
+  const expected = buttons();
+  await change(session, { type:'settings', data:{ ...session.state.settings, rateCents:1650, presets:{} } });
+  await restart();
+  session = await login();
+  assert.deepEqual(buttons(), expected);
+  assert.equal(buttons().find(p => p.key === key).name, 'Saturday cover');
+  assert.equal(buttons().find(p => p.key === 'early').hidden, true);
+  await change(session, preset({ action:'restore', key:'early' }));
+  await change(session, preset({ action:'remove', key }));
+  await restart();
+  session = await login();
+  assert.equal(buttons().some(p => p.key === key), false);
+  const early = buttons().find(p => p.key === 'early');
+  assert.equal(early.name, 'Opening');
+  assert.equal(early.hidden, false);
 });
 
 test('invalid requests and stale edits leave saved changes intact', async t => {

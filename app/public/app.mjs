@@ -1,7 +1,7 @@
 import { addDays, dateInZone, timeInZone, wallTime, calculateShift, suggestedBreak } from './pay.mjs';
 import { holidayRates, holidayPay } from './holiday.mjs';
 import { taxCodes, niCategories, periodOffset, payPeriodForMonth } from './tax.mjs';
-import { defaults, groups, cycles, freshState, changeState, finances, reminderClock, monthPay, dailySSP, workDay, periodFor } from './model.mjs';
+import { defaults, listPresets, groups, cycles, freshState, changeState, finances, reminderClock, monthPay, dailySSP, workDay, periodFor } from './model.mjs';
 
 const savedTheme=()=>{try{return localStorage.getItem('adhdone-theme')}catch{return null}};
 function setTheme(theme,save=false) {
@@ -329,9 +329,8 @@ function periodDate(fin){return offset?fin.first:nowDay();}
 function download(kind){
   return `<a href="/api/${kind==='shifts'?'shifts.csv':'calendar.ics'}" class="link under" ${preview?'data-act="sampleexport"':''}>${ico('download',16)}${kind==='shifts'?'All shifts (CSV)':'Calendar (ICS)'}</a>`;
 }
-const presetNames={early:'Early',late:'Late',night:'Night',holiday:'Holiday',ssp:'SSP',off:'Off',clear:'Clear'};
-const patterns={early:{start:'06:00',end:'14:00'},late:{start:'14:00',end:'22:00'},night:{start:'22:00',end:'06:00'}};
-const patternFor=k=>state.settings.presets?.[k]||patterns[k];
+const presetByKey=key=>listPresets(state.settings).find(p=>p.key===key&&!p.hidden);
+const leaveNames={holiday:'Holiday',ssp:'SSP'};
 const weekStart=()=>shownWeek||monday(nowDay());
 const rotaDay=()=>weekStart()===monday(nowDay())?nowDay():weekStart();
 function rotaDateLabel(){
@@ -345,61 +344,120 @@ function weekControls(){
     ${weekStart()!==monday(nowDay())?click('rotaStep:0','This week','link'):''}
     ${click('rotaStep:1',ico('right',18),'icon outline','Next week')}</div>`;
 }
-function entryFromPreset(key,date){
+function entryFromPreset(preset,date){
   const saved=state.shifts.filter(s=>s.date===date);
   if(saved.length>1)throw new RangeError('This day has multiple shifts. Edit them separately in the shift log.');
   const row={date,id:saved[0]?.id};
-  if(key==='clear'||key==='off')return {...row,off:key==='off'};
-  if(!patterns[key])return {...row,kind:key,title:typeNames[key],autoHoliday:key==='holiday'&&state.settings.autoHoliday,leaveCents:state.settings[key+'Cents']};
-  const {start,end,rateCents}=patternFor(key);
-  const work={...row,title:presetNames[key]+' shift',kind:'work',start,end,
+  const {kind,name,start,end,rateCents}=preset;
+  if(kind==='clear'||kind==='off')return {...row,off:kind==='off'};
+  if(kind!=='work'){
+    const title=name===leaveNames[kind]?typeNames[kind]:name;
+    return {...row,kind,title,autoHoliday:kind==='holiday'&&state.settings.autoHoliday,leaveCents:state.settings[kind+'Cents']};
+  }
+  const work={...row,title:name,kind,start,end,
     autoBreak:true,rateCents:rateCents??(state.settings.rateCents||null)};
   return {...work,breakMinutes:suggestedBreak(work,state.settings)};
 }
-function presetInfo(key){
-  if(key==='off')return 'Day off';
-  if(key==='clear')return 'Clear a day from your rota';
-  const editable=click('presetEdit',ico('edit',14)+'Edit preset','link');
-  const leave=state.settings[key+'Cents'];
+function presetInfo(preset){
+  if(!preset)return 'Choose a preset or tap a day to edit the week.';
+  const {kind,start,end,rateCents}=preset;
+  const leave=state.settings[kind+'Cents'];
   let text;
-  if(key==='holiday'&&state.settings.autoHoliday){
-    text='Shift average · Calculated for each date';
-  }else if(!patterns[key])text=(key==='ssp'?'Sick leave':'Paid leave')+' · '+(leave==null?'Set a day rate':money(leave)+' per day');
+  if(kind==='off')text='Mark a day off';
+  else if(kind==='clear')text='Clear a day from your rota';
+  else if(kind==='holiday'&&state.settings.autoHoliday)text='Shift average · Calculated for each date';
+  else if(kind!=='work')text=(kind==='ssp'?'Sick leave':'Paid leave')+' · '+(leave==null?'Set a day rate':money(leave)+' per day');
   else{
-    const {start,end,rateCents}=patternFor(key);
     const shift={date:weekStart(),start,end,rateCents:rateCents??(state.settings.rateCents||null)};
     try{
       shift.breakMinutes=suggestedBreak(shift,state.settings);
       text=start+'–'+end+' · '+shift.breakMinutes+' min break · '+(shift.rateCents===null?'Set an hourly rate':money(calculateShift(shift,state.settings).grossCents)+' gross');
-    }catch(e){text=esc(e.message);}
+    }catch(e){text=e.message;}
   }
-  return `<span>${text}</span>${editable}`;
+  return `<span>${esc(text)}</span>${click('presetEdit',ico('edit',14)+'Edit preset','link')}`;
 }
-function presetEditor(){
-  const key=selectedPreset, pattern=patternFor(key);
-  const rate=state.settings.rateCents;
-  const body=pattern?
-    field('Start time',input('start',pattern.start,'required','time'))+field('End time',input('end',pattern.end,'required','time'))+
-    field('Hourly rate (£)',amount('rate',poundField(pattern.rateCents),!rate),'wide'):
-    key==='holiday'?holidayDefaults('leave'):field(typeLabel(key)+' per day (£)',amount('leave',poundField(state.settings[key+'Cents'])),'wide');
-  pop.innerHTML=`<form id="presetform">${dialogHead(presetNames[key]+' preset')}
-    <div class="fields">${body}</div><p class="hint">${pattern?(rate?'Leave the rate blank to use your usual '+money(rate)+'/hr. ':'')+'Breaks follow your shift defaults.':'This also updates your paid leave settings.'} ${key==='holiday'?'The fallback applies to automatic holidays without earlier shifts. Fixed rates stay unchanged.':'Changes apply to new entries.'}</p>
-    ${formError}<div class="dialogfoot"><span></span>${click('close','Cancel','btn plain')}${saveBtn('Save preset')}</div></form>`;
+function presetColours(selected){
+  const colours={early:'Green',late:'Orange',night:'Purple',holiday:'Blue',ssp:'Pink'};
+  const options=Object.entries(colours).map(([value,name])=>`<label class="swatch p-${value}" title="${name}">
+    <input type="radio" name="colour" value="${value}" aria-label="${name}" ${selected===value?'checked':''}>
+    <span>${ico('check',16)}</span></label>`);
+  return `<fieldset class="palette wide"><legend>Colour</legend><div>${options.join('')}</div></fieldset>`;
+}
+function restoreOptions(){
+  const hidden=listPresets(state.settings).filter(p=>p.hidden);
+  if(!hidden.length)return '';
+  const buttons=hidden.map(p=>click('presetRestore:'+p.key,ico('plus',14)+esc(p.name),'btn outline','Restore '+p.name));
+  return `<div class="restore-presets"><strong>Add back</strong><div>${buttons.join('')}</div></div>`;
+}
+function presetEditor(preset,needsRate=false){
+  const adding=!preset;
+  const {key='',name='',kind,colour,start,end,rateCents}=preset||{kind:'work',colour:'early',start:'09:00',end:'17:00'};
+  const s=state.settings;
+  let fields=field('Preset name',input('name',name,'required maxlength="32" autocomplete="off" placeholder="e.g. Midday"'),'wide');
+  let hint;
+  if(kind==='work'){
+    fields+=field('Start time',input('start',start,'required','time'))+field('End time',input('end',end,'required','time'))+
+      field('Hourly rate (£)',amount('rate',poundField(rateCents),needsRate),'wide')+presetColours(colour);
+    hint=needsRate?'Enter an hourly rate to use this preset.':s.rateCents?'Leave the rate blank to use your usual '+money(s.rateCents)+'/hr.':'You can set an hourly rate here or in Settings.';
+    hint+=' Breaks follow your shift defaults.';
+  }else if(kind==='holiday'){
+    fields+=holidayDefaults('leave',needsRate);
+    hint='The fallback also applies to automatic holidays without earlier shifts. Fixed amounts stay unchanged.';
+  }else if(kind==='ssp'){
+    fields+=field('SSP per day (£)',amount('leave',poundField(s.sspCents),needsRate),'wide');
+    hint=(needsRate?'Enter a day rate to use this preset.':'This sets the amount for new sick days.')+' Estimate it in Settings → Paid leave using your qualifying days.';
+  }else{
+    hint=kind==='off'?'Marks a day off on your rota.':'Clears a shift, leave entry or day off when you save the week.';
+  }
+  const remove=adding?'':click('presetRemove:'+key,ico('trash',16)+'Remove','btn danger remove-preset','Remove preset');
+  pop.innerHTML=`<form id="presetform" data-key="${esc(key)}" data-needs-rate="${needsRate}">${dialogHead(adding?'Add preset':'Edit preset')}
+    <div class="fields">${fields}</div><p class="hint">${hint}</p>
+    ${formError}<div class="dialogfoot">${remove}<span></span>${click('close','Cancel','btn plain')}${saveBtn(adding?'Add preset':'Save preset')}</div>
+    ${adding?restoreOptions():''}</form>`;
   pop.showModal();
+  pop.scrollTop=0;
+  const form=pop.querySelector('form');
+  (needsRate?(form.elements.rate||form.elements.leave):form.elements.namedItem('name')).focus();
 }
-function presetKey(shift){
-  if(!workDay(shift))return shift.kind;
-  return Object.keys(patterns).find(k=>patternFor(k).start===shift.start&&patternFor(k).end===shift.end)||'work';
+function confirmPresetRemoval(key){
+  const preset=presetByKey(key);
+  pop.innerHTML=`${dialogHead('Remove preset?')}
+    <p class="removal-text">Remove <strong>${esc(preset.name)}</strong> from your presets? Your shifts and unsaved week stay as they are.</p>
+    <p class="hint">${preset.builtin?'You can bring this button back from Add preset.':'This deletes the custom preset.'}</p>${formError}
+    <div class="dialogfoot"><span></span>${click('close','Cancel','btn plain')}${click('presetDelete:'+key,'Remove preset','btn destructive')}</div>`;
+  pop.querySelector('.plain').focus();
 }
-function rotaGrid(){
+function savePreset(form,values){
+  const key=form.dataset.key;
+  const data={name:values.name,action:key?'edit':'add'};
+  if(key)data.key=key;
+  if(values.start!=null)Object.assign(data,{start:values.start,end:values.end,colour:values.colour,rateCents:pence(values.rate)});
+  if(key==='ssp'||key==='holiday')data.leaveCents=pence(values.leave);
+  if(key==='holiday')data.autoHoliday=!!values.autoHoliday;
+  return change({type:'preset',data},key?'Preset saved':'Preset added');
+}
+// Use the recorded title, so two presets at the same time stay distinct and
+// renaming or removing a shortcut never renames shifts already on the rota.
+function rotaBadge(rows,off,presets){
+  if(!rows.length)return off?{name:presets.find(p=>p.kind==='off').name,colour:'off'}:{name:'Empty',colour:'clear'};
+  if(rows.length>1)return {name:rows.length+' shifts',colour:'multi'};
+  const [shift]=rows;
+  if(!workDay(shift))return {name:shift.title===typeNames[shift.kind]?leaveNames[shift.kind]:shift.title,colour:shift.kind};
+  const sameHours=presets.filter(p=>p.kind==='work'&&p.start===shift.start&&p.end===shift.end);
+  const preset=sameHours.find(p=>p.name===shift.title);
+  if(preset)return preset;
+  // Older versions appended “ shift” to the three original button names.
+  const original=sameHours.find(p=>p.builtin&&p.name.toLowerCase()===p.key&&p.name+' shift'===shift.title);
+  return original||{name:shift.title,colour:'work'};
+}
+function rotaGrid(presets,selected){
   const rates=draftRates(Object.values(rotaChanges));
   let gross=0,minutes=0,count=0,leave=0;
   const cells=days(weekStart(),7).map(date=>{
     const change=rotaChanges[date];
     const rows=change?(change.off===undefined?[change]:[]):state.shifts.filter(s=>s.date===date);
     const off=change?change.off:state.settings.offDates?.includes(date);
-    const key=rows.length>1?'multi':rows.length?presetKey(rows[0]):off?'off':'clear';
-    const label=key==='multi'?rows.length+' shifts':key==='work'?rows[0].title:key==='clear'?'Empty':presetNames[key];
+    const {name:label,colour}=rotaBadge(rows,off,presets);
     let dayGross=0,pending=false;
     for(const entry of rows){
       const row=previewLeave(entry,rates);
@@ -411,9 +469,9 @@ function rotaGrid(){
     }
     gross+=dayGross;
     const info=rows.map(r=>r.title+(workDay(r)?' '+r.start+'–'+r.end:'')).join(', ')||label;
-    const desc=pretty(date,{weekday:'long',day:'numeric',month:'long'})+', '+info+'. Apply '+presetNames[selectedPreset];
+    const desc=pretty(date,{weekday:'long',day:'numeric',month:'long'})+', '+info+(selected?'. Apply '+selected.name:'. Edit week');
     return click('slot:'+date,`<small>${pretty(date,{weekday:'short'})}</small><strong>${+date.slice(8)}</strong><span class="shiftname">${esc(label)}</span><small>${pending?'Pending':rows.length?money(dayGross):'—'}</small>`,
-      'slot p-'+key+(change?' changed':''),desc);
+      'slot p-'+colour+(change?' changed':''),desc);
   });
   return `<div class="slots">${cells.join('')}</div>
     <div class="weekTotal" aria-live="polite">
@@ -422,11 +480,15 @@ function rotaGrid(){
 }
 function shiftPage(){
   const fin=finances(state,nowDay(),offset);
-  const presets=Object.entries(presetNames).map(([k,label])=>`<button type="button" class="btn preset p-${k}" data-act="preset:${k}" aria-pressed="${k===selectedPreset}"><i></i>${label}${k===selectedPreset?ico('check',14):''}</button>`);
+  const presets=listPresets(state.settings),visible=presets.filter(p=>!p.hidden);
+  const selected=visible.find(p=>p.key===selectedPreset)||visible.find(p=>p.kind==='work');
+  selectedPreset=selected?.key;
+  const buttons=visible.map(({key,name,colour})=>`<button type="button" class="btn preset p-${colour}" data-act="preset:${key}" aria-pressed="${key===selectedPreset}"><i></i><span>${esc(name)}</span>${key===selectedPreset?ico('check',14):''}</button>`);
   return `<section class="card rotaboard"><div class="cardtop"><h2>Shift presets</h2><button type="button" data-act="undoSlot" class="link" ${undoSteps.length?'':'disabled'}>↶ Undo</button></div>
-  <div class="presets" role="group" aria-label="Shift presets">${presets.join('')}</div>
-  <div class="presetinfo">${presetInfo(selectedPreset)}</div>
-  ${rotaGrid()}
+  <div class="presets" role="group" aria-label="Shift presets">${buttons.join('')}
+    ${click('presetAdd',ico('plus',16)+'Add preset','btn add-preset')}</div>
+  <div class="presetinfo">${visible.length?presetInfo(selected):'Add a preset or tap a day to edit the week.'}</div>
+  ${rotaGrid(presets,selected)}
   ${dirtyRota()?`<div class="savebar"><small>Unsaved changes</small><div class="actions">${click('discardRota','Discard','btn plain')}${click('applyRota','Save week','btn primary')}</div></div><p class="error" role="alert"></p>`:''}
   </section>
   <div class="rotatools"><div class="actions">${click('week:'+rotaDay(),ico('calendar',16)+'Edit week','btn quiet')}${click('new:shifts:'+rotaDay(),ico('plus',16)+'Add shift','btn outline')}</div>
@@ -451,11 +513,13 @@ function pickWeek(date){
   offset=periodOffset(nowDay(),rotaDay(),state.settings);
 }
 function paintDay(date){
-  const row=entryFromPreset(selectedPreset,date);
+  const preset=presetByKey(selectedPreset);
+  if(!preset){weekEditor(date);return;}
+  const row=entryFromPreset(preset,date);
   if(row.off!==undefined){
     if(!row.id&&!rotaChanges[date]&&row.off===!!state.settings.offDates?.includes(date))return;
   }else if(!usesAverage(row)){
-    if((workDay(row)?row.rateCents:row.leaveCents)==null){presetEditor();return;}
+    if((workDay(row)?row.rateCents:row.leaveCents)==null){presetEditor(preset,true);return;}
     calculateShift(row,state.settings);
   }
   if(JSON.stringify(rotaChanges[date])===JSON.stringify(row))return;
@@ -595,17 +659,17 @@ function holidayToggle(enabled,label){
   return `<label class="checkline holiday-toggle wide"><input name="autoHoliday" type="checkbox" ${enabled?'checked':''}>${label}</label>`;
 }
 const holidayRateLabel=auto=>auto?'Fallback per day (£)':'Holiday per day (£)';
-function holidayDefaults(name){
+function holidayDefaults(name,needsRate=false){
   const s=state.settings;
   return `${holidayToggle(s.autoHoliday,'Calculate new holidays from shifts')}
     <div class="holiday-estimate calc wide" aria-live="polite" ${s.autoHoliday?'':'hidden'}>${holidaySummary(draftRates()(nowDay()),s.holidayCents)}</div>
-    ${field(holidayRateLabel(s.autoHoliday),amount(name,poundField(s.holidayCents),name==='leave'&&!s.autoHoliday),'holiday-default')}`;
+    ${field(holidayRateLabel(s.autoHoliday),amount(name,poundField(s.holidayCents),needsRate&&!s.autoHoliday),'holiday-default')}`;
 }
 function updateHolidayDefaults(form){
   const enabled=form.elements.autoHoliday.checked,field=form.querySelector('.holiday-default');
   field.querySelector('span').textContent=holidayRateLabel(enabled);
   const amount=field.querySelector('input'),box=form.querySelector('.holiday-estimate');
-  amount.required=form.id==='presetform'&&!enabled;
+  amount.required=form.dataset.needsRate==='true'&&!enabled;
   box.hidden=!enabled;
   if(enabled)box.innerHTML=holidaySummary(draftRates()(nowDay()),amount.validity.valid?pence(amount.value):null);
 }
@@ -722,7 +786,7 @@ function dayEditor(source){
    ${work?field('Shift name',input('title',s.title,'required maxlength="80"'),'wide')+field('Start time',input('start',s.start,'required','time'))+
      field('End time',input('end',s.end,'required','time'))+
      field('Hourly rate (£)',amount('rate',poundField(s.rateCents)))+field('Unpaid break (min)',input('breakMinutes',s.breakMinutes,'required min="0" max="1439" inputmode="numeric"','number')):
-     (s.kind==='holiday'?holidayToggle(usesAverage(s),'Use my shift average'):'')+
+     input('title',s.title,'','hidden')+(s.kind==='holiday'?holidayToggle(usesAverage(s),'Use my shift average'):'')+
      field(typeLabel(s.kind)+' for this day (£)',amount('leave',poundField(usesAverage(s)&&s.holidaySource==='pending'?null:s.leaveCents)),'wide manual-leave')}
   </div>
   ${work?`<label class="checkline auto"><input name="autoBreak" type="checkbox" ${autoEnabled(s)?'checked':''}>Auto break · ${state.settings.breakMinutes} min at ${hours(state.settings.breakAfterMinutes)} or more</label>`:
@@ -980,6 +1044,10 @@ async function change(command,message) {
   try{
     const updated=preview?changeState(state,command,sampleId):await api('change',{...command,revision:state.revision});
     if(!updated)return;
+    if(command.type==='preset'){
+      const {key,action}=command.data;
+      selectedPreset=action==='add'?listPresets(updated.settings).find(p=>!p.builtin&&!state.settings.presets?.[p.key])?.key:key;
+    }
     state=updated;
     const toggled=command.type==='toggle'&&page==='today'?state.reminders.find(r=>r.id===command.id):null;
     if(toggled){
@@ -1034,7 +1102,14 @@ document.addEventListener('click',async e=>{
     if(act==='hideAlert'){dismissed.add(due.dataset.key);checkDue();return}
     if(act==='menu'){showMenu(menu.hidden);return}
     if(act==='next'){recentDone=null;shell();return}
-    if(act==='presetEdit'){presetEditor();return}
+    if(act==='presetAdd'){presetEditor();return}
+    if(act==='presetEdit'){presetEditor(presetByKey(selectedPreset));return}
+    if(act==='presetRemove'){confirmPresetRemoval(k);return}
+    if(act==='presetDelete'||act==='presetRestore'){
+      const restore=act==='presetRestore';
+      await change({type:'preset',data:{key:k,action:restore?'restore':'remove'}},restore?'Preset restored':'Preset removed');
+      return;
+    }
     if(act==='applyRota'){await commitWeek(weekStart(),Object.values(rotaChanges));return}
     if(['preset','slot','undoSlot','discardRota'].includes(act)){
       if(act==='preset')selectedPreset=k;
@@ -1146,12 +1221,7 @@ document.addEventListener('submit',async e=>{
         autoHoliday:!!val.autoHoliday,holidayCents:pence(val.holidayRate),sspCents:pence(val.sspRate),averageCents:pence(val.average),qualifyingDays:+val.qualifyingDays};
       await change({type:'settings',data},'Settings saved');
     }
-    if(f.id==='presetform'){
-      const data={key:selectedPreset,start:val.start,end:val.end,rateCents:pence(val.rate),leaveCents:pence(val.leave)};
-      if(selectedPreset==='holiday')data.autoHoliday=!!val.autoHoliday;
-      await change({type:'preset',data},'Preset saved');
-      return;
-    }
+    if(f.id==='presetform'){await savePreset(f,val);return}
     if(f.id==='weekform'){await saveWeek();return}
     if(f.id==='entry'){
       const data=entryValues(f);

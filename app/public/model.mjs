@@ -37,6 +37,88 @@ function oneOf(value, allowed) {
 export const periodFor = taxPeriodFor;
 export function workDay(row) { return !row.kind || row.kind === 'work'; }
 
+const workPresets = [
+  {key:'early', name:'Early', start:'06:00', end:'14:00'},
+  {key:'late', name:'Late', start:'14:00', end:'22:00'},
+  {key:'night', name:'Night', start:'22:00', end:'06:00'},
+];
+const actionPresets = {holiday:'Holiday', ssp:'SSP', off:'Off', clear:'Clear'};
+const customKey = /^custom-[a-zA-Z0-9_-]+$/;
+
+// Older profiles store only times and rates under the three original work
+// keys. Overlay those values so updating a planner needs no data migration.
+export function listPresets({presets = {}}) {
+  const work = workPresets.map(p => ({
+    ...p, colour:p.key, rateCents:null, hidden:false, ...presets[p.key], kind:'work', builtin:true,
+  }));
+  for (const [key, saved] of Object.entries(presets)) {
+    if (customKey.test(key)) work.push({...saved, key, kind:'work', builtin:false, hidden:false});
+  }
+  const actions = Object.entries(actionPresets).map(([key, name]) => ({
+    key, name, hidden:false, ...presets[key], kind:key, colour:key, builtin:true,
+  }));
+  return [...work, ...actions];
+}
+
+function changePreset(settings, data, makeId) {
+  const legacy = data?.action === undefined;
+  const action = legacy ? 'edit' : oneOf(data.action, ['add','edit','remove','restore']);
+  const list = listPresets(settings);
+  const presets = {...settings.presets};
+  const adding = action === 'add';
+  if (legacy) oneOf(data?.key, ['early','late','night','holiday','ssp']);
+  if (adding) check(data.key === undefined, 'New presets get a new identifier.');
+  const key = adding ? 'custom-' + makeId() : data.key;
+  const existing = list.find(p => p.key === key);
+  if (adding) check(customKey.test(key) && !existing, 'Could not create a preset. Try again.');
+  else check(existing, 'This preset no longer exists. Refresh the planner.');
+  if (action === 'restore') {
+    check(existing.hidden, 'Choose a removed preset to restore.');
+    presets[key] = {...presets[key], hidden:false};
+    return {...settings, presets};
+  }
+  check(!existing?.hidden, 'Restore this preset first.');
+  if (action === 'remove') {
+    // Built-in actions can be restored without resetting pay or shift defaults.
+    if (existing.builtin) presets[key] = {...presets[key], hidden:true};
+    else delete presets[key];
+    return {...settings, presets};
+  }
+
+  const next = {...settings, presets};
+  const saved = {...presets[key]};
+  if (!legacy) {
+    const name = str(data.name, 32, false);
+    check(name, 'Enter a preset name.');
+    const normalise = s => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
+    const duplicate = list.find(p => p.key !== key && normalise(p.name) === normalise(name));
+    check(!duplicate, duplicate?.hidden ? 'Restore the removed preset with this name or choose a different name.' :
+      'A preset already has this name. Choose another.');
+    saved.name = name;
+  }
+  if (adding || existing.kind === 'work') {
+    const {start = legacy ? undefined : existing?.start, end = legacy ? undefined : existing?.end,
+      rateCents = legacy ? undefined : existing?.rateCents ?? null} = data;
+    if (!legacy) saved.colour = oneOf(data.colour === undefined ? existing?.colour ?? 'early' : data.colour,
+      ['early','late','night','holiday','ssp']);
+    if (rateCents !== null) num(rateCents,0,10000000,'hourly rate');
+    calculateShift({date:'2026-01-05',start,end,rateCents:0,breakMinutes:0},settings);
+    Object.assign(saved, {start,end,rateCents});
+  } else if (key === 'holiday' || key === 'ssp') {
+    if (key === 'holiday') {
+      if (data.autoHoliday !== undefined) next.autoHoliday = oneOf(data.autoHoliday,[true,false]);
+      else if (legacy) next.autoHoliday = false;
+    }
+    const optional = !legacy || (key === 'holiday' && next.autoHoliday);
+    if (data.leaveCents !== undefined || !optional) {
+      next[key+'Cents'] = optional && data.leaveCents === null ? null :
+        num(data.leaveCents,0,10000000,'gross pay for this day');
+    }
+  }
+  if (!legacy || existing.kind === 'work') presets[key] = saved;
+  return next;
+}
+
 // Only replace rows that changed. The server uses object identity to avoid
 // rewriting the rest of the rota, and a week edit needs just one history scan.
 export function repriceHolidays(state, now = Date.now()) {
@@ -227,25 +309,7 @@ function applyChange(state, command, makeId, now) {
     const payDay=num(d?.payDay,1,31,'payday');
     return {...state,settings:{...settings,cycle:'payday',cutoffDay,payDay}};
   }
-  if (type === 'preset') {
-    const key=oneOf(d?.key,['early','late','night','holiday','ssp']);
-    if(key==='holiday'){
-      const autoHoliday=d.autoHoliday===undefined ? false : oneOf(d.autoHoliday,[true,false]);
-      const holidayCents=autoHoliday && d.leaveCents===undefined ? settings.holidayCents :
-        autoHoliday && d.leaveCents===null ? null : num(d.leaveCents,0,10000000,'gross pay for this day');
-      return {...state,settings:{...settings,autoHoliday,holidayCents}};
-    }
-    if(key==='ssp'){
-      const leaveCents=num(d.leaveCents,0,10000000,'gross pay for this day');
-      return {...state,settings:{...settings,sspCents:leaveCents}};
-    }
-    const {start,end}=d;
-    const rateCents=d.rateCents===null ? null : num(d.rateCents,0,10000000,'hourly rate');
-    // Validate the clock values independently of the future date selected.
-    calculateShift({date:'2026-01-05',start,end,rateCents:0,breakMinutes:0},settings);
-    const presets={...settings.presets,[key]:{start,end,rateCents}};
-    return {...state,settings:{...settings,presets}};
-  }
+  if (type === 'preset') return {...state, settings:changePreset(settings,d,makeId)};
   if (type === 'settings') {
     const optMoney=(key,label)=>d[key]===undefined ? settings[key] : d[key]===null ? null : num(d[key],0,10000000,label);
     const next = {
