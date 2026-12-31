@@ -5,6 +5,17 @@ An ADHD'ers dream self host app
 
 A single-user planner for bringing shifts, reminders and UK pay estimates together at home. The interface starts in dark mode. Planner data lives in SQLite on your own machine.
 
+## Recurring bills
+
+Open **Money → Bills → Add bill**. Enter the amount, first due date and frequency. Leave the end date blank for an ongoing bill. Choose weekly, every two weeks, every four weeks, monthly, quarterly or yearly. A bill due on the 31st uses the last day of a shorter month, then returns to the 31st. For a bill that always falls on the last day, tick the month-end option.
+
+- **Today** shows the earliest unpaid bill. **Calendar** shows bills on their due dates. In **Money**, move between months or use **All bill schedules** to find less frequent bills.
+- Tick a payment to mark it paid. Tap its name to skip it, adjust one amount or change or stop the schedule from that date. You can undo a payment or a skip under **Paid or skipped**. Earlier payments are retained. To correct a paid amount, mark it unpaid first.
+- The monthly cards subtract bills by their due date and other expenses by their recorded date. The pay period view uses your configured cutoff instead. Marking a bill paid moves it from still due to spent. Skipped payments are excluded. Record a payment once, either as a bill or as an expense. Existing expenses stay as entered.
+- If ntfy is configured, optionally enable a generic 09:00 reminder on each unpaid due date. The server checks during the 09:00 hour in the planner’s time zone. It needs to be running and connected. No bill names or amounts are sent.
+
+Payment status is manual. ADHDone. does not initiate payments or check your bank account.
+
 ## Shift presets
 
 On **Rota**, use **+ Add preset** for a new work shift. Enter a name and times, choose a colour, and leave the hourly rate blank to use your usual rate. Overnight shifts and automatic breaks work the same way as other shifts.

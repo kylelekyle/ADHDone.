@@ -1,7 +1,8 @@
 import { addDays, dateInZone, timeInZone, wallTime, calculateShift, suggestedBreak } from './pay.mjs';
+import { billFrequencies, billsBetween, nextBillDate } from './bills.mjs';
 import { holidayRates, holidayPay } from './holiday.mjs';
 import { taxCodes, niCategories, periodOffset, payPeriodForMonth } from './tax.mjs';
-import { defaults, listPresets, groups, cycles, freshState, changeState, finances, reminderClock, monthPay, dailySSP, workDay, periodFor } from './model.mjs';
+import { defaults, spendingBetween, listPresets, groups, cycles, freshState, changeState, finances, reminderClock, monthPay, dailySSP, workDay, periodFor } from './model.mjs';
 
 const savedTheme=()=>{try{return localStorage.getItem('adhdone-theme')}catch{return null}};
 function setTheme(theme,save=false) {
@@ -13,7 +14,7 @@ function setTheme(theme,save=false) {
 }
 setTheme(savedTheme()==='light'?'light':'dark');
 const preview = Boolean(globalThis.daymarkPreview);
-let state, page='today', calendarDay, offset=0, filter='open', busy=false, noticeTimer, lastRenderMinute;
+let state, page='today', calendarDay, billMonth, offset=0, filter='open', busy=false, noticeTimer, lastRenderMinute;
 const root=document.getElementById('root'), pop=document.getElementById('pop'), notice=document.getElementById('notice');
 let shownWeek, recentDone, selectedPreset='night', rotaChanges={}, undoSteps=[];
 const checkedToday=new Set();
@@ -92,7 +93,7 @@ function addMenu(){
     <button type="button" class="btn quiet addnew" data-act="menu" aria-expanded="false" aria-controls="newactions" aria-label="Add new">${ico('plus',18)}<span>Add new</span></button>
     <div class="menu" id="newactions" hidden>${click('new:reminders',ico('bell')+'Add a reminder','menuitem')}
     ${click('new:shifts',ico('bag')+'Add a shift','menuitem')}${click('week:'+nowDay(),ico('calendar')+'Add a week','menuitem')}
-    ${click('new:expenses',ico('wallet')+'Add an expense','menuitem')}</div></div>`;
+    ${click('new:expenses',ico('wallet')+'Add an expense','menuitem')}${click('billAdd',ico('repeat')+'Add a bill','menuitem')}</div></div>`;
 }
 function showMenu(visible){
   const menu=root.querySelector('.menu');
@@ -115,9 +116,9 @@ function shell(){
   const greeting='Good '+(hour<12?'morning':hour<18?'afternoon':'evening')+(s.name?', '+esc(s.name):'');
   const titles={today:greeting,shifts:'Weekly rota',money:'Estimated pay'};
   const heads={today:pretty(today,{weekday:'long',day:'numeric',month:'long'})+' · '+time,
-    calendar:'Shifts and reminders in one place',money:(s.cycle==='payday'?'By payday':'By calendar month')+(preview?' · Sample figures':''),
+    calendar:'Shifts, bills and reminders',money:(s.cycle==='payday'?'By payday':'By calendar month')+(preview?' · Sample figures':''),
     shifts:rotaDateLabel(),reminders:'Things to remember',settings:'Personal details, pay and notifications'};
-  const action=page==='money'?click('nav:shifts','Edit rota','btn quiet'):
+  const action=page==='money'?click('billJump:'+today,'Bills'+ico('down',16),'btn quiet','Go to recurring bills'):
     page==='shifts'?weekControls():page==='today'?addMenu():'';
   root.innerHTML=`<div class="top"><div class="topbar">
    ${mark()}<nav aria-label="Planner">${['today','shifts','money'].map(navButton).join('')}</nav>
@@ -214,11 +215,11 @@ function laterCard(rest,lead){
   ${next.length?next.slice(0,4).map(agendaRow).join(''):'<p class="free">Nothing else planned.</p>'+(lead?.r?click('new:reminders',ico('plus',16)+'Add reminder','link'):click('nav:calendar',ico('calendar',16)+'Open calendar','link'))}
   </section>`;
 }
-function symbols(date) {
+function symbols(date,hasBill) {
   const work=state.shifts.some(s=>workDay(s)&&(s.date===date || (s.date===addDays(date,-1)&&s.end<s.start&&s.end!=='00:00')));
   const leave=state.shifts.some(s=>!workDay(s)&&s.date===date);
   const reminder=state.reminders.some(r=>!r.done&&dated(r).date===date);
-  return `<span class="dots">${work?'<i class="dot green" title="Shift"></i>':''}${leave?'<i class="dot blue" title="Leave"></i>':''}${reminder?'<i class="dot orange" title="Reminder"></i>':''}</span>`;
+  return `<span class="dots">${work?'<i class="dot green" title="Shift"></i>':''}${leave?'<i class="dot blue" title="Leave"></i>':''}${reminder?'<i class="dot orange" title="Reminder"></i>':''}${hasBill?'<i class="dot bill-dot" title="Bill"></i>':''}</span>`;
 }
 function reminderRow(item,compact=false){
   const {date,time}=dated(item);
@@ -256,7 +257,7 @@ function payMonths(){
 function monthsCard(){
   return `<section class="card months"><div class="cardtop"><h2>Take-home pay</h2>${jump('money','Details')}</div>
   ${payMonths().map((m,i)=>`<div class="row monthpay"><div class="rowtext">${i?'Next month':'This month'}<small>${m.payDate?'Payday '+pretty(m.payDate):pretty(m.first,{month:'long'})} · ${m.count?'estimate':'no entries'}</small></div>
-  <span class="amt">${money(m.netCents)}</span></div>`).join('')}</section>`;
+  <span class="amt">${money(m.netCents)}</span></div>`).join('')}${upcomingBill()}</section>`;
 }
 function dashboard(){
   const {lead,rest}=agenda();
@@ -536,6 +537,205 @@ async function commitWeek(start,entries){
   await change({type:'week',data:{start,entries}},'Week saved');
 }
 
+const billMonthFor=(date,offset=0)=>periodFor(date,{cycle:'monthly',monthStart:1},offset);
+const billFor=id=>state.bills.find(b=>b.id===id);
+const billOn=(id,date)=>billsBetween(state,date,date).find(b=>b.billId===id);
+const billDay=date=>pretty(date,{day:'numeric',month:'short',year:'numeric'});
+function billLabel(bill){
+  if(bill.status==='paid')return 'Paid';
+  if(bill.status==='skipped')return 'Skipped';
+  if(bill.date<nowDay())return 'Overdue';
+  return bill.date===nowDay()?'Due today':'Due';
+}
+function billRow(bill){
+  const {billId,date,status,title,amount,frequency,phone}=bill;
+  const ref=billId+':'+date,paid=status==='paid',skip=status==='skipped';
+  const tick=skip?click('billDue:'+ref,ico('repeat',15),'icon link','Restore '+title):
+    click((paid?'billDue:':'billPaid:')+ref,paid?ico('check',15):'','tick',(paid?'Mark unpaid':'Mark paid')+' · '+title+' · '+billDay(date));
+  const caption=billLabel(bill)+(date===nowDay()&&status==='due'?'':' · '+dayName(date));
+  return `<div class="row bill-row ${status}">${tick}
+    <button type="button" class="rowbody" data-act="billView:${ref}">
+      <span class="rowtext"><strong>${esc(title)}</strong><small class="${status==='due'&&date<nowDay()?'late':''}">${caption} · ${billFrequencies[frequency]}${phone&&status==='due'?ico('phone',13):''}</small></span>
+      <strong>${money(amount)}</strong>${ico('right',16)}
+    </button></div>`;
+}
+// Look past paid and skipped dates without expanding years of future payments.
+function firstUnpaid(){
+  const excluded=new Set(state.billEvents.filter(e=>e.status!=='due').map(e=>e.billId+':'+e.date));
+  let first;
+  for(const bill of state.bills){
+    let date=bill.date;
+    while(date&&excluded.has(bill.id+':'+date))date=nextBillDate(bill,addDays(date,1));
+    if(date&&(!first||date<first.date))first={date,id:bill.id};
+  }
+  return first&&billOn(first.id,first.date);
+}
+function upcomingBill(){
+  const next=firstUnpaid();
+  if(!next)return '';
+  return `<button type="button" class="row next-bill" data-act="billView:${next.billId}:${next.date}">
+    <span class="rowtext"><small class="${next.date<nowDay()?'late':''}">${ico('repeat',14)}${next.date<nowDay()?'Overdue bill':'Next bill'} · ${dayName(next.date)}</small>
+    <strong>${esc(next.title)}</strong></span><strong>${money(next.amount)}</strong>${ico('right',16)}</button>`;
+}
+function scheduleList(){
+  const today=nowDay();
+  const active=state.bills.map(b=>({bill:b,date:nextBillDate(b,today)})).filter(e=>e.date).sort(byDate);
+  if(!active.length)return '';
+  return `<details class="bill-group" id="schedules"><summary>All bill schedules (${active.length})</summary>
+    ${active.map(({bill:b,date})=>`<button class="row" type="button" data-act="billView:${b.id}:${date}">
+      <span class="rowtext"><strong>${esc(b.title)}</strong><small>${billFrequencies[b.frequency]} · ${dayName(date)}</small></span>
+      <strong>${money(b.amount)}</strong>${ico('right',16)}</button>`).join('')}</details>`;
+}
+function billsCard(){
+  const {first,last}=billMonthFor(billMonth||nowDay());
+  const {bills,billsPaid,billsDue}=spendingBetween(state,first,last);
+  const pending=bills.filter(b=>b.status==='due'),closed=bills.filter(b=>b.status!=='due');
+  const today=nowDay(),current=today>=first&&today<=last,earliest=firstUnpaid();
+  const stat=(label,n)=>`<div><small>${label}</small><strong>${money(n)}</strong></div>`;
+  const jumpBack=current&&earliest&&earliest.date<first?click('billJump:'+earliest.date,ico('left',14)+'Earlier unpaid bills','link late'):'';
+  const date=current?today:first;
+  return `<section class="card bills" id="bills"><div class="cardtop wrap"><h2>Recurring bills</h2>${click('billAdd:'+date,ico('plus',16)+'Add bill','btn primary')}</div>
+    <div class="bill-bar"><div class="bill-range">
+      ${click('billMonth:-1',ico('left',17),'icon outline','Previous bill month')}
+      <strong>${pretty(first,{month:'long',year:'numeric'})}</strong>
+      ${click('billMonth:1',ico('right',17),'icon outline','Next bill month')}
+      ${current?'':click('billMonth:0','This month','link')}</div>${jumpBack}</div>
+    ${bills.length?`<div class="bill-stats" aria-live="polite">${stat('Still due',billsDue)}${stat('Paid',billsPaid)}${stat('Total bills',billsPaid+billsDue)}</div>`:''}
+    ${pending.map(billRow).join('')}
+    ${pending.length?'':`<p class="bill-empty">${bills.length?ico('check',18)+' All sorted for this month.':state.bills.length?'No bills due this month.':'Add a regular payment like rent or your phone bill. Tick each payment when it’s paid.'}</p>`}
+    ${closed.length?`<details class="bill-group" id="billclosed"><summary>Paid or skipped (${closed.length})</summary>${closed.map(billRow).join('')}</details>`:''}
+    ${scheduleList()}</section>`;
+}
+function monthBudget(month){
+  const {first,last}=billMonthFor(month.payDate||month.first);
+  const {billsPaid,billsDue,committed,purchases}=spendingBetween(state,first,last);
+  if(!committed)return '';
+  const left=month.netCents-committed;
+  return `${billsPaid+billsDue?`<div class="payline">${click('billJump:'+first,'Bills this month'+ico('right',14),'link','View bills for '+pretty(first,{month:'long',year:'numeric'}))}<strong>${money(billsPaid+billsDue)}</strong></div>`:''}
+    ${purchases?`<div class="payline"><span>Other expenses</span><strong>${money(purchases)}</strong></div>`:''}
+    <div class="payline budget-left"><span>After bills &amp; expenses</span><strong class="${left<0?'late':''}">${money(left)}</strong></div>`;
+}
+function billDialog(content){
+  pop.innerHTML=content;
+  if(!pop.open)pop.showModal();
+  pop.scrollTop=0;
+}
+function billEditor(date,id){
+  const bill=id?billFor(id):null;
+  const s=bill||{title:'',frequency:'monthly'};
+  const canNotify=state.push||s.phone;
+  billDialog(`<form id="billform" data-id="${id||''}" data-date="${date}">
+    ${dialogHead(id?'Edit recurring bill':'Add recurring bill')}
+    ${id?`<p class="hint">Applies from ${billDay(date)} onwards. Earlier payments stay unchanged.</p>`:''}
+    <div class="fields">
+      ${field('Bill name',input('title',s.title,'required maxlength="80" placeholder="e.g. Broadband"'),'wide')}
+      ${field('Amount (£)',amount('amount',poundField(s.amount)))}
+      ${field('Repeat',select('frequency',Object.entries(billFrequencies),s.frequency))}
+      ${field(id?'Next due date':'First due date',dateInput(date))}
+      ${field('End date (optional)',input('until',s.until||'','min="2000-01-01" max="2099-12-31"','date'))}
+    </div>
+    <label class="checkline end-month"><input type="checkbox" name="monthEnd" ${s.monthEnd?'checked':''}>Always use the last day of the month</label>
+    <div class="bill-preview" aria-live="polite"></div>
+    <label class="checkline"><input type="checkbox" name="phone" ${s.phone?'checked':''} ${canNotify?'':'disabled'}>Alert my phone at 09:00 on the due date</label>
+    <p class="hint">${state.push?'Only unpaid bills send a generic reminder. The name and amount stay on your planner.':'Set up ntfy on your planner server to receive phone alerts.'}</p>
+    ${formError}<div class="dialogfoot"><span></span>${click('close','Cancel','btn plain')}${saveBtn(id?'Save schedule':'Add bill')}</div>
+  </form>`);
+  const form=pop.querySelector('form');
+  updateBillPreview(form);
+  form.elements.title.focus();
+}
+function updateBillPreview(form){
+  const {frequency,date,until,monthEnd}=form.elements;
+  const eligible=['monthly','quarterly'].includes(frequency.value);
+  form.querySelector('.end-month').hidden=!eligible;
+  if(!eligible)monthEnd.checked=false;
+  const box=form.querySelector('.bill-preview');
+  box.textContent='';
+  if(!date.value||!date.validity.valid||date.value.length!==10)return;
+  if(monthEnd.checked){
+    if(date.value!==date.dataset.adjusted){
+      date.dataset.chosen=date.value;
+      date.dataset.adjusted=billMonthFor(date.value).last;
+      date.value=date.dataset.adjusted;
+    }
+  }else if(date.dataset.chosen){
+    if(date.value===date.dataset.adjusted)date.value=date.dataset.chosen;
+    delete date.dataset.chosen;
+    delete date.dataset.adjusted;
+  }
+  until.min=date.value;
+  if(!until.validity.valid){box.textContent='Choose an end date on or after the first payment.';return;}
+  const old=billFor(form.dataset.id);
+  const keep=old&&old.frequency===frequency.value&&form.dataset.date===date.value&&!old.monthEnd;
+  const sample={date:date.value,frequency:frequency.value,until:until.value||null,monthEnd:monthEnd.checked,
+    anchorDay:keep?old.anchorDay:+date.value.slice(-2)};
+  const dates=[];
+  for(let d=date.value;d&&dates.length<3;d=nextBillDate(sample,addDays(d,1)))dates.push(billDay(d));
+  box.innerHTML=`<strong>${dates.length===1?'Payment date':'Upcoming dates'}</strong><div>${dates.join(' · ')}</div>`;
+}
+function billDetails(id,date){
+  const info=billOn(id,date),rule=billFor(id);
+  if(!info)throw new RangeError('This bill has changed. Refresh and try again.');
+  const paid=info.status==='paid',skip=info.status==='skipped',ref=id+':'+date;
+  const mark=paid?'Mark unpaid':skip?'Restore payment':'Mark paid';
+  const future=paid?nextBillDate(rule,addDays(date,1)):date;
+  const seriesRef=id+':'+future;
+  const cadence=billFrequencies[rule.frequency]+(rule.monthEnd?' · Month end':'');
+  billDialog(`${dialogHead(esc(info.title))}
+    <p class="bill-meta">${billLabel(info)} · ${billDay(date)} · ${cadence}${rule.until?' · Ends '+billDay(rule.until):''}</p>
+    <div class="total">${money(info.amount)}</div>
+    ${rule.phone?`<p class="hint">${ico('phone',14)} ${state.push?'09:00 alert on unpaid due dates':'Phone alerts disconnected'}</p>`:''}
+    <div class="bill-options">
+      ${click((paid||skip?'billDue:':'billPaid:')+ref,ico(paid||skip?'repeat':'check',16)+mark,'btn primary')}
+      ${!paid&&!skip?click('billSkip:'+ref,'Skip this payment','btn outline'):''}
+    </div>
+    ${!paid&&!skip?`<details class="single-bill"><summary>Change this payment’s amount</summary>
+      <form id="billamount" data-id="${id}" data-date="${date}">
+        ${field('Amount (£)',amount('amount',poundField(info.amount)))}${saveBtn('Save amount')}
+      </form><p class="hint">Usual amount · ${money(rule.amount)}. Other payments stay the same.</p></details>`:''}
+    ${future?`<div class="series-actions"><p>${paid?'From '+billDay(future):'This and future payments'}</p>
+      ${click('billEdit:'+seriesRef,ico('edit',16)+'Edit schedule','link')}
+      ${click('billStop:'+seriesRef,ico('close',16)+'Stop bill','link danger')}</div>`:'<p class="hint">Last scheduled payment.</p>'}
+    ${formError}`);
+}
+function confirmBillStop(id,date){
+  billDialog(`${dialogHead('Stop recurring bill?')}
+    <p class="removal-text">Remove <strong>${esc(billFor(id).title)}</strong> from ${billDay(date)} onwards? Earlier payments stay in your history.</p>
+    ${formError}<div class="dialogfoot"><span></span>${click('close','Cancel','btn plain')}${click('billEnd:'+id+':'+date,'Stop bill','btn destructive')}</div>`);
+  pop.querySelector('.plain').focus();
+}
+async function billAction(act,key,date){
+  if(act==='billAdd')return billEditor(key||nowDay());
+  if(act==='billView')return billDetails(key,date);
+  if(act==='billEdit')return billEditor(date,key);
+  if(act==='billStop')return confirmBillStop(key,date);
+  if(act==='billMonth'||act==='billJump'){
+    const target=act==='billJump'?key:+key?billMonthFor(billMonth||nowDay(),+key).first:nowDay();
+    if(target<'2000-01-01'||target>'2099-12-31')return;
+    billMonth=target.slice(0,7)===nowDay().slice(0,7)?null:target;
+    shell();
+    if(act==='billJump'){
+      const card=root.querySelector('#bills');
+      card.scrollIntoView({block:'start'});
+      card.querySelector('.cardtop button').focus({preventScroll:true});
+    }
+    return;
+  }
+  if(act==='billEnd')return change({type:'bill',action:'stop',id:key,date},'Bill stopped');
+  const status={billPaid:'paid',billDue:'due',billSkip:'skipped'}[act];
+  if(status)return change({type:'bill',action:'status',id:key,date,data:{status}},
+    {paid:'Marked paid',due:'Payment restored',skipped:'Payment skipped'}[status]);
+}
+function saveBill(form,v){
+  const {id,date}=form.dataset;
+  if(form.id==='billamount'){
+    const value=pence(v.amount);
+    return change({type:'bill',action:'amount',id,date,data:{amount:value===billFor(id).amount?null:value}},'Payment updated');
+  }
+  const data={title:v.title,date:v.date,amount:pence(v.amount),until:v.until||null,
+    frequency:v.frequency,monthEnd:!!v.monthEnd,phone:!!v.phone};
+  return change({type:'bill',action:id?'edit':'add',id:id||undefined,date,data},id?'Bill updated':'Bill added');
+}
 function monthlyBreakdown(m,i){
   const stat=(label,n)=>`<div class="payline"><span>${label}</span><strong>${money(n)}</strong></div>`;
   return `<section class="card estimate">
@@ -544,24 +744,28 @@ function monthlyBreakdown(m,i){
   <small>Estimated take-home</small>
   <div class="total">${money(m.netCents)}</div>
   ${stat('Gross pay',m.grossCents)}
+  ${monthBudget(m)}
   ${state.shifts.some(s=>s.holidaySource==='pending'&&s.date>=m.first&&s.date<=m.last)?'<p class="hint">Pending holiday pay is excluded. Add earlier shifts or enter a day rate.</p>':''}
   <details id="month-${i}"><summary>Show deductions</summary>${stat('Income tax',m.taxCents)}${stat('National Insurance',m.niCents)}</details>
   </section>`;
 }
 function moneyPage(){
   const fin=finances(state,nowDay(),offset);
-  const {spent,netCents,expenses}=fin;
+  const {spent,netCents,expenses,billsPaid,billsDue,committed}=fin;
   const months=payMonths();
   const outside=months[0].first<'2026-04-06'||months[1].last>'2027-04-05';
   return `<div class="columns finance">${months.map(monthlyBreakdown).join('')}</div>
     ${outside?'<p class="hint late">These estimates use 2026/27 rates, including for dates outside that tax year.</p>':''}
-    <div class="rotatools"><div class="actions">${click('new:expenses:'+periodDate(fin),ico('plus',16)+'Add expense','btn quiet')}${click('payDates',ico('calendar',16)+(state.settings.cycle==='payday'?'Edit pay dates':'Set pay dates'),'btn outline')}${click('nav:settings',ico('settings',16)+'Pay settings','link')}</div></div>
+    <div class="rotatools"><div class="actions">${click('new:expenses:'+periodDate(fin),ico('plus',16)+'Add expense','btn quiet')}${click('nav:shifts','Edit rota','btn outline')}${click('payDates',ico('calendar',16)+(state.settings.cycle==='payday'?'Edit pay dates':'Set pay dates'),'btn outline')}${click('nav:settings',ico('settings',16)+'Pay settings','link')}</div></div>
+    ${billsCard()}
     <details class="fold" id="periodpay"><summary>Pay period &amp; spending</summary>${rangeBar(fin)}${fin.payDate?`<p class="payrange">Payday ${pretty(fin.payDate,{day:'numeric',month:'long',year:'numeric'})}</p>`:''}<div class="columns finance">${payCard(fin,true)}
     <section class="card"><div class="cardtop"><h2>Spending</h2>${click('new:expenses:'+periodDate(fin),ico('plus',17)+'Expense','link')}</div>
-    <p class="faint">After recorded expenses</p><div class="total">${money(netCents-spent)}</div><p class="subtle">${money(spent)} spent this period</p>
-    ${expenses.length?expenses.sort(byDate).reverse().map(e=>`<button class="row expense" type="button" data-act="edit:expenses:${e.id}"><span class="rowtext"><strong>${esc(e.title)}</strong><small>${dayName(e.date)}</small></span><strong>${money(e.amount)}</strong>${ico('right',16)}</button>`).join(''):emptyBlock('wallet','No expenses recorded','Add a bill or purchase to track what’s left.')}</section></div></details>
+    <p class="faint">${billsPaid+billsDue?'After bills &amp; expenses':'After recorded expenses'}</p><div class="total">${money(netCents-committed)}</div>
+    <p class="subtle">${money(spent)} spent${billsPaid?' including '+money(billsPaid)+' in paid bills':''}${billsDue?' · '+money(billsDue)+' still due':''}</p>
+    ${expenses.length?expenses.sort(byDate).reverse().map(e=>`<button class="row expense" type="button" data-act="edit:expenses:${e.id}"><span class="rowtext"><strong>${esc(e.title)}</strong><small>${dayName(e.date)}</small></span><strong>${money(e.amount)}</strong>${ico('right',16)}</button>`).join(''):emptyBlock('wallet','No other expenses','Record individual purchases here.')}</section></div></details>
   <details class="fold notes" id="assumptions"><summary>How pay is estimated</summary>
   <p>${state.settings.cycle==='payday'?'This month and next month show the full pay due on each payday. A shift counts on the day it starts, including overnight work. The cutoff day is included. Pay period &amp; spending opens on the period you are working in today.':'The two monthly figures use each shift’s start date. When a pay period spans two months, each month gets its share of take-home pay based on gross earnings. Open Pay period &amp; spending for your full pay cycle.'}</p>
+  <p>Monthly balances use bills due and expenses recorded in that calendar month. The pay period view uses the dates shown. Paid bills count once, unpaid bills are set aside and skipped payments are excluded.</p>
   ${state.settings.cycle==='custom'&&![7,14,28].includes(state.settings.cycleDays)?'<p>For this custom interval, PAYE and NI thresholds are estimated in proportion to a 365-day year.</p>':''}
   ${fin.first<'2026-04-06'||fin.last>'2027-04-05'?'<p class="late">This period includes dates outside the 2026/27 tax year. The figures use 2026/27 rates.</p>':''}
   <p>${state.settings.cycle==='custom'?'Every '+state.settings.cycleDays+' days':cycles[state.settings.cycle]} · Tax code ${esc(state.settings.taxCode)} · NI category ${state.settings.ni}. Pay includes ${fin.worked} work shifts and ${fin.shifts.length-fin.worked} leave days, including future entries. The current settings apply to every period.</p>
@@ -575,18 +779,21 @@ function calendarPage(){
   const start=monday(month+'-01');
   const dates=days(start,42);
   while(dates.at(-7).slice(0,7)>month)dates.splice(-7);
+  const billDates=billsBetween(state,dates[0],dates.at(-1));
+  const billDays=new Set(billDates.filter(b=>b.status!=='skipped').map(b=>b.date));
+  const bills=billDates.filter(b=>b.date===date);
   const reminders=state.reminders.filter(r=>dated(r).date===date).sort(byTime);
   const shifts=state.shifts.filter(s=>s.date===date||(s.date===addDays(date,-1)&&s.end<s.start&&s.end!=='00:00')).sort(byDate);
   return `<div class="columns calgrid"><section class="card month">
     <div class="cardtop"><h2>${pretty(date,{month:'long',year:'numeric'})}</h2>
     <div class="actions">${click('month:-1',ico('left'),'icon','Previous month')}${click('day:'+nowDay(),'Today','link')}${click('month:1',ico('right'),'icon','Next month')}</div></div>
     <div class="monthgrid">${['M','T','W','T','F','S','S'].map(d=>'<span>'+d+'</span>').join('')}
-    ${dates.map(d=>click('day:'+d,`<b>${+d.slice(-2)}</b>${symbols(d)}`,'day'+(d===date?' selected':d===nowDay()?' current':d.slice(0,7)!==month?' outside':''),pretty(d,{weekday:'long',day:'numeric',month:'long'}))).join('')}</div>
-    <div class="legend"><i class="dot green"></i>Shift<i class="dot blue"></i>Leave<i class="dot orange"></i>Reminder</div></section>
+    ${dates.map(d=>click('day:'+d,`<b>${+d.slice(-2)}</b>${symbols(d,billDays.has(d))}`,'day'+(d===date?' selected':d===nowDay()?' current':d.slice(0,7)!==month?' outside':''),pretty(d,{weekday:'long',day:'numeric',month:'long'}))).join('')}</div>
+    <div class="legend"><i class="dot green"></i>Shift<i class="dot blue"></i>Leave<i class="dot orange"></i>Reminder<i class="dot bill-dot"></i>Bill</div></section>
     <section class="card schedule"><div class="cardtop"><h2>${pretty(date,{weekday:'long',day:'numeric',month:'long'})}</h2></div>
     ${state.settings.offDates?.includes(date)?'<p class="offday">Day off</p>':''}
-    ${shifts.length||reminders.length?shifts.map(s=>(s.date!==date?'<small>Continues from yesterday</small>':'')+shiftRow(s)).join('')+reminders.map(r=>reminderRow(r,true)).join(''):state.settings.offDates?.includes(date)?'':emptyBlock('calendar','Nothing planned','Choose what to add below.')}
-    <div class="actions">${addBtn('shifts','Shift',date)}${click('new:reminders:'+date,ico('plus',17)+'Reminder','btn outline')}</div></section></div>
+    ${shifts.length||reminders.length||bills.length?shifts.map(s=>(s.date!==date?'<small>Continues from yesterday</small>':'')+shiftRow(s)).join('')+bills.map(billRow).join('')+reminders.map(r=>reminderRow(r,true)).join(''):state.settings.offDates?.includes(date)?'':emptyBlock('calendar','Nothing planned','Choose what to add below.')}
+    <div class="actions">${addBtn('shifts','Shift',date)}${click('new:reminders:'+date,ico('plus',17)+'Reminder','btn outline')}${click('billAdd:'+date,ico('plus',17)+'Bill','btn outline')}</div></section></div>
     ${download('calendar')}`;
 }
 const field=(text,contents,cls='')=>`<label class="field ${cls}"><span>${text}</span>${contents}</label>`;
@@ -1010,7 +1217,7 @@ function askDelete(kind,id){
 
 function login(message=''){
   state=null;
-  resetRota();checkedToday.clear();shownWeek=null;recentDone=null;selectedPreset='night';
+  resetRota();checkedToday.clear();shownWeek=null;billMonth=null;recentDone=null;selectedPreset='night';
   due.hidden=true;
   due.replaceChildren();
   delete due.dataset.title;
@@ -1059,6 +1266,11 @@ async function change(command,message) {
       }
     }else recentDone=null;
     if(pop.open)pop.close();
+    if(command.type==='bill'&&['add','edit'].includes(command.action)){
+      const when=command.data.date;
+      if(page==='calendar')calendarDay=when;
+      if(page==='money')billMonth=when.slice(0,7)===nowDay().slice(0,7)?null:when;
+    }
     if(command.type==='payDates')offset=0;
     if(command.type==='settings'){page='today';offset=0;window.scrollTo(0,0);}
     if(command.type==='week'){
@@ -1097,6 +1309,7 @@ document.addEventListener('click',async e=>{
       for(const btn of document.querySelectorAll('[data-act="theme"]'))btn.outerHTML=themeButton(btn.classList.contains('themefull'));
       return;
     }
+    if(act.startsWith('bill')){await billAction(act,k,id);return}
     if(act==='payDates'){editPayDates();return}
     if(act==='useSSP'){sspHint(hit.form,true);return}
     if(act==='hideAlert'){dismissed.add(due.dataset.key);checkDue();return}
@@ -1147,7 +1360,7 @@ document.addEventListener('click',async e=>{
     }
     if(act==='logout'){await api('logout',{});login();return}
     if(act==='nav'){
-      page=k;filter='open';recentDone=null;checkedToday.clear();offset=0;shownWeek=null;
+      page=k;filter='open';recentDone=null;checkedToday.clear();offset=0;shownWeek=null;billMonth=null;
       if(k==='calendar')calendarDay=nowDay();
       window.scrollTo(0,0);
     }
@@ -1168,6 +1381,10 @@ document.addEventListener('keydown',e=>{
 document.addEventListener('input',e=>{
   const el=e.target, form=el.form;
   if(!form)return;
+  if(form.id==='billform'){
+    if(['date','frequency','monthEnd','until'].includes(el.name))updateBillPreview(form);
+    return;
+  }
   if(form.id==='weekform'){
     const err=form.querySelector('.error');if(err)err.textContent='';
     if(el.closest('.rotarow'))changeDay(el);
@@ -1221,6 +1438,7 @@ document.addEventListener('submit',async e=>{
         autoHoliday:!!val.autoHoliday,holidayCents:pence(val.holidayRate),sspCents:pence(val.sspRate),averageCents:pence(val.average),qualifyingDays:+val.qualifyingDays};
       await change({type:'settings',data},'Settings saved');
     }
+    if(f.id==='billform'||f.id==='billamount'){await saveBill(f,val);return}
     if(f.id==='presetform'){await savePreset(f,val);return}
     if(f.id==='weekform'){await saveWeek();return}
     if(f.id==='entry'){

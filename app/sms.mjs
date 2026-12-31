@@ -1,6 +1,10 @@
 // Outbound-only alerts. No reminder content or planner URL goes to the provider.
+import { billsBetween } from './public/bills.mjs';
+import { dateInZone, timeInZone } from './public/pay.mjs';
+
 const MAX_AGE_MS = 60 * 60 * 1000;
 const running = new WeakSet();
+const runningBills = new WeakSet();
 const CONNECT_ERRORS = new Set([
   'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
 ]);
@@ -63,5 +67,49 @@ export async function processSms(db, { env = process.env, now, fetchImpl = fetch
     }
   } finally {
     running.delete(db);
+  }
+}
+
+// An occurrence only exists on demand, so keep the delivery claim separately
+// from the user's payment history. Never retry an interrupted network request.
+export function initBillAlerts(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS billAlerts (
+    id INTEGER PRIMARY KEY, billId TEXT NOT NULL, date TEXT NOT NULL, status TEXT NOT NULL,
+    UNIQUE (billId, date)
+  );
+  UPDATE billAlerts SET status='failed' WHERE status='sending';`);
+}
+
+export async function processBillAlerts(db, { env = process.env, now, fetchImpl = fetch } = {}) {
+  if (!smsConfigured(env) || runningBills.has(db)) return;
+  runningBills.add(db);
+  try {
+    // Recheck the clock and schedule after each request. A different bill
+    // may have been paid, skipped, rescheduled or switched off while waiting.
+    for (let i = 0; i < 10; i++) {
+      const timestamp = now ?? Date.now();
+      const zone = db.prepare("SELECT json_extract(value,'$.zone') AS zone FROM profile WHERE id=1").get().zone ?? 'Etc/GMT';
+      if (!timeInZone(timestamp, zone).startsWith('09:')) return;
+      const date = dateInZone(timestamp, zone);
+      const bills = db.prepare(`SELECT * FROM bills WHERE phone=1 AND date<=? AND (until IS NULL OR until>=?)
+        AND NOT EXISTS (SELECT 1 FROM billAlerts WHERE billId=bills.id AND date=?)`).all(date, date, date);
+      if (!bills.length) return;
+      const billEvents = db.prepare('SELECT * FROM billEvents WHERE date=?').all(date);
+      const due = billsBetween({ bills, billEvents }, date, date).find(b => b.status === 'due');
+      if (!due) return;
+      const claim = db.prepare(`INSERT OR IGNORE INTO billAlerts (billId,date,status)
+        VALUES (?,?,'sending') RETURNING id`).get(due.billId, date);
+      if (!claim) continue;
+      // A series edit can move an occurrence to a new billId, but its claim
+      // still has the same row id. Release it only for a failed connection.
+      const status = await submit(env, fetchImpl);
+      if (status === 'pending') {
+        db.prepare("DELETE FROM billAlerts WHERE id=? AND status='sending'").run(claim.id);
+        return;
+      }
+      db.prepare("UPDATE billAlerts SET status=? WHERE id=? AND status='sending'").run(status, claim.id);
+    }
+  } finally {
+    runningBills.delete(db);
   }
 }

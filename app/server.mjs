@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { changeState, repriceHolidays, defaults, collections } from './public/model.mjs';
-import { processSms, smsConfigured } from './sms.mjs';
+import { initBillAlerts, processBillAlerts, processSms, smsConfigured } from './sms.mjs';
 import { calendarIcs, shiftsCsv } from './exports.mjs';
 
 const password = process.env.DAYMARK_PASSWORD;
@@ -24,6 +24,14 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS shifts (id TEXT PRIMARY KEY, title TEXT, series TEXT, date TEXT, start TEXT, end TEXT, rateCents INTEGER, breakMinutes INTEGER);
   CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY, title TEXT, series TEXT, dueMs INTEGER, category TEXT, done INTEGER, sms INTEGER, smsStatus TEXT, shiftId TEXT, leadMinutes INTEGER);
   CREATE TABLE IF NOT EXISTS expenses (id TEXT PRIMARY KEY, title TEXT, series TEXT, date TEXT, amount INTEGER);
+  CREATE TABLE IF NOT EXISTS bills (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, amount INTEGER NOT NULL, date TEXT NOT NULL,
+    frequency TEXT NOT NULL, until TEXT, phone INTEGER NOT NULL, monthEnd INTEGER NOT NULL, anchorDay INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS billEvents (
+    id TEXT PRIMARY KEY, billId TEXT NOT NULL, date TEXT NOT NULL, status TEXT NOT NULL, amount INTEGER,
+    UNIQUE (billId, date)
+  );
   CREATE INDEX IF NOT EXISTS due ON reminders(smsStatus, done, dueMs);
   UPDATE reminders SET smsStatus='failed' WHERE smsStatus='sending';
 `);
@@ -38,6 +46,7 @@ if(!fields.includes('shiftId')) db.exec('ALTER TABLE reminders ADD COLUMN shiftI
 if(!fields.includes('leadMinutes')) db.exec('ALTER TABLE reminders ADD COLUMN leadMinutes INTEGER');
 if(!fields.includes('note')) db.exec("ALTER TABLE reminders ADD COLUMN note TEXT NOT NULL DEFAULT ''");
 db.prepare('INSERT OR IGNORE INTO profile VALUES (1, ?, 0)').run(JSON.stringify(defaults));
+initBillAlerts(db);
 const tables = {};
 for (const name of collections) {
   const columns = db.prepare('PRAGMA table_info(' + name + ')').all().map(c=>c.name);
@@ -66,6 +75,13 @@ function write(command) {
     const before = loadRecords();
     if(command.revision !== before.revision) throw new HttpError(409,'Your planner changed on another device. Refresh and try again.');
     const after = changeState(before, command, randomUUID);
+    if (command.type === 'bill' && command.action === 'edit') {
+      // A split gives earlier occurrences their own schedule ID. Carry over
+      // delivery history so a change during the alert window can't resend.
+      const known = new Set(before.bills.map(b => b.id));
+      const past = after.bills.find(b => !known.has(b.id));
+      if (past) db.prepare('UPDATE billAlerts SET billId=? WHERE billId=? AND date<?').run(past.id,command.id,command.date);
+    }
     for (const key of collections) {
       if (before[key] === after[key]) continue;
       const {del, put, columns} = tables[key];
@@ -95,7 +111,7 @@ const sessions = new Map();
 const attempts = new Map();
 const hash = input => createHash('sha256').update(input).digest();
 const staticFiles = new Map();
-for (const name of ['index.html','app.mjs','model.mjs','holiday.mjs','tax.mjs','pay.mjs','style.css','dark.css','hills.svg','mark.svg']) {
+for (const name of ['index.html','app.mjs','model.mjs','holiday.mjs','bills.mjs','tax.mjs','pay.mjs','style.css','dark.css','hills.svg','mark.svg']) {
   const type = ({html:'text/html',css:'text/css',mjs:'text/javascript',svg:'image/svg+xml'})[name.split('.').pop()];
   staticFiles.set(name==='index.html'?'/':'/'+name, {body:readFileSync(new URL('./public/'+name, import.meta.url)),type});
 }
@@ -183,6 +199,7 @@ function tick() {
   for (const [id,exp] of sessions) if(exp<=Date.now()) sessions.delete(id);
   for (const [ip,box] of attempts) if(box.expires<=Date.now()) attempts.delete(ip);
   processSms(db).catch(()=>console.error('Could not process phone alerts.'));
+  processBillAlerts(db).catch(()=>console.error('Could not process bill alerts.'));
 }
 const interval=setInterval(tick,15000);
 app.listen(port,host,()=>{

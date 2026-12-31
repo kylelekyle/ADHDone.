@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { billsBetween } from '../app/public/bills.mjs';
 import { listPresets } from '../app/public/model.mjs';
 
 const script = fileURLToPath(new URL('../app/server.mjs', import.meta.url));
@@ -113,7 +114,7 @@ async function planner(t, seed) {
     try { seed(db); } finally { db.close(); }
   }
   await restart();
-  return { request, login, change, restart };
+  return { request, login, change, restart, database:join(directory, 'daymark.sqlite') };
 }
 
 test('changing just pay dates preserves the rota, profile and dates through a restart', async t => {
@@ -129,6 +130,80 @@ test('changing just pay dates preserves the rota, profile and dates through a re
   assert.deepEqual(session.state.shifts,before.shifts);
   await restart();
   assert.deepEqual((await login()).state,session.state);
+});
+
+test('adding bills to an older planner preserves expenses and saves only the schedule and exceptions', async t => {
+  const { login, restart, change, request } = await planner(t, db => {
+    db.exec(`
+      CREATE TABLE expenses (id TEXT PRIMARY KEY, title TEXT, series TEXT, date TEXT, amount INTEGER);
+      INSERT INTO expenses VALUES ('old','Travel','series','2027-01-31',640);
+    `);
+  });
+  let session = await login();
+  const stale = await login();
+  const { expenses } = session.state;
+  assert.equal(expenses[0].amount, 640);
+  assert.deepEqual(session.state.bills, []);
+  assert.deepEqual(session.state.billEvents, []);
+  const data = { title:'Internet', amount:3200, date:'2027-01-31', frequency:'monthly',
+    until:null, monthEnd:false, phone:false };
+  const add = { type:'bill', action:'add', data };
+  await change(session, { ...add, data:{ ...data, date:'2027-02-30' } }, 400);
+  await change(session, { ...add, data:{ ...data, phone:true } }, 400);
+  await change(session, add);
+  await change(stale, add, 409);
+  const { id } = session.state.bills[0];
+  const status = { type:'bill', action:'status', id, date:'2027-02-28', data:{ status:'paid' } };
+  await change(session, { ...status, date:'2027-02-27' }, 400);
+  await change(session, { ...status, action:'amount', data:{ amount:3000 } });
+  await change(session, status);
+  await change(session, { ...status, date:'2027-03-31', data:{ status:'skipped' } });
+  await change(session, { type:'bill', action:'stop', id, date:'2027-01-31' }, 400);
+  await restart();
+  session = await login();
+  assert.deepEqual(session.state.expenses, expenses);
+  assert.equal(session.state.bills.length, 1);
+  assert.equal(session.state.billEvents.length, 2);
+  const dates = () => billsBetween(session.state,'2027-01-01','2027-05-31').map(b=>[b.date,b.amount,b.status]);
+  const previous = [['2027-01-31',3200,'due'],['2027-02-28',3000,'paid'],['2027-03-31',3200,'skipped']];
+  assert.deepEqual(dates(), [...previous,['2027-04-30',3200,'due'],['2027-05-31',3200,'due']]);
+  await change(session, { type:'bill', action:'edit', id, date:'2027-04-30',
+    data:{ ...data, date:'2027-04-30', amount:3400 } });
+  await restart();
+  session = await login();
+  assert.deepEqual(dates(), [...previous,['2027-04-30',3400,'due'],['2027-05-31',3400,'due']]);
+  const may = billsBetween(session.state,'2027-05-01','2027-05-31')[0];
+  await change(session, { type:'bill', action:'stop', id:may.billId, date:may.date });
+  await restart();
+  session = await login();
+  assert.deepEqual(dates(), [...previous,['2027-04-30',3400,'due']]);
+  assert.deepEqual(session.state.expenses, expenses);
+  assert.doesNotMatch((await request('/api/shifts.csv', { cookie:session.cookie })).data, /Internet/);
+});
+
+test('a schedule split keeps earlier bill alerts with their dates without leaking the delivery ledger', async t => {
+  const { login, change, database, restart } = await planner(t);
+  const session = await login();
+  const data = { title:'Phone', amount:900, date:'2027-01-01', frequency:'monthly',
+    until:null, monthEnd:false, phone:false };
+  await change(session, { type:'bill', action:'add', data });
+  const { id } = session.state.bills[0];
+  const db = new DatabaseSync(database);
+  try {
+    // Simulate alerts already claimed by the worker. No delivery service is used.
+    db.prepare("INSERT INTO billAlerts (billId,date,status) VALUES (?,'2027-01-01','sent'),(?,'2027-02-01','sent')").run(id,id);
+    await change(session, { type:'bill', action:'edit', id, date:'2027-02-01',
+      data:{ ...data, date:'2027-02-01', amount:1000 } });
+    await restart();
+    const { state } = await login();
+    assert.equal('billAlerts' in state,false);
+    const due = billsBetween(state,'2027-01-01','2027-02-01');
+    assert.equal(due.length,2);
+    assert.notEqual(due[0].billId,id);
+    assert.equal(due[1].billId,id);
+    const markers = db.prepare('SELECT billId,date,status FROM billAlerts ORDER BY date').all();
+    assert.deepEqual(markers.map(row=>[row.billId,row.date,row.status]),due.map(b=>[b.billId,b.date,'sent']));
+  } finally { db.close(); }
 });
 
 test('reloading the topic enables phone reminders without disclosing it to any client', async t => {
@@ -334,7 +409,7 @@ test('the dark app shell and artwork are available on a new server', async t => 
   const html = (await request('/')).data;
   assert.match(html,/data-theme="dark"/);
   assert.ok(html.includes('<title>ADHDone.</title>'));
-  for(const path of ['style.css','dark.css','mark.svg','hills.svg','app.mjs','pay.mjs','tax.mjs','model.mjs','holiday.mjs']){
+  for(const path of ['style.css','dark.css','mark.svg','hills.svg','app.mjs','pay.mjs','tax.mjs','model.mjs','holiday.mjs','bills.mjs']){
     const {data,headers} = await request('/'+path);
     assert.ok(data.length>50);
     assert.match(headers.get('content-type'),/^(text\/(css|javascript)|image\/svg\+xml)/);

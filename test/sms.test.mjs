@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { processSms, smsConfigured } from '../app/sms.mjs';
+import { initBillAlerts, processBillAlerts, processSms, smsConfigured } from '../app/sms.mjs';
 
 const env = {
   DAYMARK_PASSWORD: 'fake-planner-password-for-tests-only',
@@ -154,4 +154,92 @@ test('rejected, ambiguous or malformed responses fail without a duplicate publis
   assert.equal(calls, replies.length);
   for (let i = 0; i < replies.length - 1; i++) assert.equal(state(String(i)), 'failed');
   assert.equal(state(String(replies.length - 1)), 'sent');
+});
+
+function billSetup(t) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE profile (id INTEGER PRIMARY KEY, value TEXT);
+    INSERT INTO profile VALUES (1, '{"zone":"Europe/London"}');
+    CREATE TABLE bills (id TEXT PRIMARY KEY, title TEXT, amount INTEGER, date TEXT, frequency TEXT,
+      until TEXT, phone INTEGER, monthEnd INTEGER, anchorDay INTEGER);
+    CREATE TABLE billEvents (id TEXT PRIMARY KEY, billId TEXT, date TEXT, status TEXT, amount INTEGER);`);
+  initBillAlerts(db);
+  const insert = db.prepare("INSERT INTO bills VALUES (?,?,98765,?,'monthly',?,?,0,?)");
+  return {
+    db,
+    add(id, { date = '2026-05-01', until = null, phone = 1 } = {}) {
+      insert.run(id, 'Private ' + id, date, until, phone, +date.slice(-2));
+    },
+    tick: (at, fetchImpl, settings = env) => processBillAlerts(db, { now: Date.parse(at), env: settings, fetchImpl }),
+  };
+}
+
+test('bill alerts follow the planner clock for each due date without disclosing bill details', async t => {
+  const { db, add, tick } = billSetup(t);
+  add('Rent');
+  add('Disabled', { phone: 0 });
+  add('Other day', { date: '2026-05-02' });
+  add('Ended', { until: '2026-05-31' });
+  add('Paid', { until: '2026-06-01' });
+  add('Skipped', { until: '2026-06-01' });
+  db.exec(`INSERT INTO billEvents VALUES ('one','Paid','2026-06-01','paid',NULL),
+    ('two','Skipped','2026-06-01','skipped',NULL), ('three','Rent','2026-06-01','due',99999)`);
+  const calls = [];
+  const send = (url, options) => { calls.push({ url, ...options }); return accepted(); };
+  await tick('2026-06-01T07:59:59Z', send);
+  await tick('2026-06-01T08:00:00Z', send, {});
+  assert.equal(calls.length, 0);
+  await tick('2026-06-01T08:00:00Z', send);
+  initBillAlerts(db);
+  await tick('2026-06-01T08:59:59Z', send);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://ntfy.sh/' + env.NTFY_TOPIC);
+  assert.equal(calls[0].body, 'A reminder is due.');
+  assert.equal(calls[0].headers['X-Title'], 'Reminder');
+  assert.doesNotMatch(JSON.stringify(calls), /Private|Rent|98765|99999|2026-06-01|fake-planner-password/);
+  assert.equal(db.prepare("SELECT billId FROM billAlerts WHERE status='sent'").get().billId, 'Rent');
+  await tick('2026-07-01T09:00:00Z', send); // 10am in London
+  await tick('2026-12-01T08:59:00Z', send);
+  assert.equal(calls.length, 1);
+  await tick('2026-12-01T09:59:59Z', send);
+  assert.equal(calls.length, 2);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM billEvents').get().n, 3);
+});
+
+test('overlapping bill checks claim once and respect edits during an outstanding request', async t => {
+  const { db, add, tick } = billSetup(t);
+  add('A', { date: '2026-01-31' });
+  add('B', { date: '2026-01-31' });
+  const at = '2026-02-28T09:10:00Z';
+  const waiting = Promise.withResolvers();
+  let calls = 0;
+  const send = () => { calls++; return waiting.promise; };
+  const first = tick(at, send);
+  assert.equal(db.prepare("SELECT billId FROM billAlerts WHERE status='sending'").get().billId, 'A');
+  await tick(at, send);
+  db.exec(`UPDATE bills SET id='earlier' WHERE id='A';
+    UPDATE billAlerts SET billId='earlier' WHERE billId='A';
+    INSERT INTO billEvents VALUES ('paid','B','2026-02-28','paid',NULL)`);
+  waiting.resolve(accepted());
+  await first;
+  await tick(at, send);
+  assert.equal(calls, 1);
+  assert.equal(db.prepare("SELECT status FROM billAlerts WHERE billId='earlier'").get().status, 'sent');
+});
+
+test('bill alerts retry failed connections but never duplicate an ambiguous delivery', async t => {
+  const { db, add, tick } = billSetup(t);
+  add('A');
+  add('B');
+  db.exec("INSERT INTO billAlerts (billId,date,status) VALUES ('B','2026-05-01','sending')");
+  initBillAlerts(db);
+  let calls = 0;
+  const send = () => {
+    if (++calls === 1) throw new Error('offline', { cause: { code: 'ECONNREFUSED' } });
+    throw new DOMException('timeout', 'TimeoutError');
+  };
+  for (let i = 0; i < 3; i++) await tick('2026-05-01T08:10:00Z', send);
+  assert.equal(calls, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM billAlerts WHERE status='failed'").get().n, 2);
 });

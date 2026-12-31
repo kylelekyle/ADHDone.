@@ -1,4 +1,5 @@
 import { addDays, calculateShift, suggestedBreak, wallTime, dateInZone, timeInZone } from './pay.mjs';
+import { changeBill, billsBetween } from './bills.mjs';
 import { holidayPay, holidayRates } from './holiday.mjs';
 import { normaliseCode, niCategories, estimatePay, periodFor as taxPeriodFor, payPeriodForMonth } from './tax.mjs';
 
@@ -10,9 +11,10 @@ export const defaults = {
 };
 export const cycles = {monthly: 'Monthly', payday: 'Custom monthly dates', weekly: 'Weekly', fortnightly: 'Fortnightly', fourweekly: 'Every four weeks', custom: 'Every N days'};
 export const groups = ['Personal', 'Work', 'Bills', 'Health', 'Home'];
-export const collections = ['shifts', 'reminders', 'expenses'];
+const entryTypes = ['shifts', 'reminders', 'expenses'];
+export const collections = [...entryTypes, 'bills', 'billEvents'];
 export function freshState() {
-  return {settings: {...defaults, offDates: []}, shifts: [], reminders: [], expenses: [], push: false};
+  return {settings: {...defaults, offDates: []}, shifts: [], reminders: [], expenses: [], bills: [], billEvents: [], push: false};
 }
 function check(ok, message) {
   if (!ok) throw new RangeError(message);
@@ -145,13 +147,27 @@ export function finances(state, date, offset=0) {
   return periodTotals(state,periodFor(date,state.settings,offset));
 }
 
+// Bills belong to their due date, even if ticked early. Paying moves the
+// amount from reserved to spent, without creating a second expense.
+export function spendingBetween(state, first, last) {
+  const expenses = state.expenses.filter(e => e.date >= first && e.date <= last);
+  const bills = billsBetween(state, first, last);
+  const purchases = expenses.reduce((total, e) => total + e.amount, 0);
+  let billsPaid = 0, billsDue = 0;
+  for (const bill of bills) {
+    if (bill.status === 'paid') billsPaid += bill.amount;
+    if (bill.status === 'due') billsDue += bill.amount;
+  }
+  const spent = purchases + billsPaid;
+  return {expenses, bills, purchases, billsPaid, billsDue, spent, committed: spent + billsDue};
+}
+
 function periodTotals(state, period) {
   const {settings} = state;
   const {first, last} = period;
   const inside = row => row.date >= first && row.date <= last;
   const shifts = state.shifts.filter(inside);
-  const expenses = state.expenses.filter(inside);
-  const spent = expenses.reduce((total, e) => total + e.amount, 0);
+  const spending = spendingBetween(state, first, last);
   let gross = 0, minutes = 0, breaks = 0, holiday = 0, ssp = 0, worked = 0;
   for (const s of shifts) {
     const hours = calculateShift(s, settings);
@@ -161,7 +177,7 @@ function periodTotals(state, period) {
     else if(s.kind === 'ssp') ssp += hours.grossCents;
     else {worked++; breaks += s.breakMinutes;}
   }
-  return {...period, shifts, expenses, spent, minutes, breaks, holiday, ssp, worked, ...estimatePay(gross, settings)};
+  return {...period, shifts, ...spending, minutes, breaks, holiday, ssp, worked, ...estimatePay(gross, settings)};
 }
 
 // Split net pay by the share of each actual pay period earned in this month.
@@ -349,7 +365,8 @@ function applyChange(state, command, makeId, now) {
     }
     return {...state, settings:next};
   }
-  oneOf(collection, collections);
+  if (type === 'bill') return changeBill(state, command, makeId, now);
+  oneOf(collection, entryTypes);
   const rows = state[collection];
   const existing = id ? rows.find(x => x.id === id) : null;
   if (id || type !== 'save') check(existing, 'This entry no longer exists. Refresh the planner.');
