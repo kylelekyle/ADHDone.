@@ -1,8 +1,8 @@
 import { addDays, dateInZone, timeInZone, wallTime, calculateShift, suggestedBreak } from './pay.mjs';
-import { billFrequencies, billsBetween, nextBillDate } from './bills.mjs';
+import { billFrequencies, billsBetween, firstUnpaidBill, nextBillDate } from './bills.mjs';
 import { holidayRates, holidayPay } from './holiday.mjs';
 import { taxCodes, niCategories, periodOffset, payPeriodForMonth } from './tax.mjs';
-import { defaults, spendingBetween, listPresets, groups, cycles, freshState, changeState, finances, reminderClock, monthPay, dailySSP, workDay, periodFor } from './model.mjs';
+import { defaults, fundsNextMonth, payBudget, spendingBetween, listPresets, groups, cycles, freshState, changeState, finances, reminderClock, monthPay, dailySSP, workDay, periodFor } from './model.mjs';
 
 const savedTheme=()=>{try{return localStorage.getItem('adhdone-theme')}catch{return null}};
 function setTheme(theme,save=false) {
@@ -254,9 +254,14 @@ function payCard(fin,full=false){
 function payMonths(){
   return [monthPay(state,nowDay()),monthPay(state,nowDay(),1)];
 }
+function balanceLabel(month){
+  if(!fundsNextMonth(state.settings))return '';
+  const {billFirst,leftCents,purchases}=payBudget(state,month);
+  return `<small class="month-balance">${money(leftCents)} after ${pretty(billFirst,{month:'short'})} bills${purchases?' &amp; expenses':''}</small>`;
+}
 function monthsCard(){
   return `<section class="card months"><div class="cardtop"><h2>Take-home pay</h2>${jump('money','Details')}</div>
-  ${payMonths().map((m,i)=>`<div class="row monthpay"><div class="rowtext">${i?'Next month':'This month'}<small>${m.payDate?'Payday '+pretty(m.payDate):pretty(m.first,{month:'long'})} · ${m.count?'estimate':'no entries'}</small></div>
+  ${payMonths().map((m,i)=>`<div class="row monthpay"><div class="rowtext">${i?'Next month':'This month'}<small>${m.payDate?'Payday '+pretty(m.payDate):pretty(m.first,{month:'long'})} · ${m.count?'estimate':'no entries'}</small>${balanceLabel(m)}</div>
   <span class="amt">${money(m.netCents)}</span></div>`).join('')}${upcomingBill()}</section>`;
 }
 function dashboard(){
@@ -542,7 +547,9 @@ const billFor=id=>state.bills.find(b=>b.id===id);
 const billOn=(id,date)=>billsBetween(state,date,date).find(b=>b.billId===id);
 const billDay=date=>pretty(date,{day:'numeric',month:'short',year:'numeric'});
 function billLabel(bill){
+  if(bill.autoPaid)return 'Auto-paid';
   if(bill.status==='paid')return 'Paid';
+  if(bill.directDebit&&bill.status==='due')return bill.date>nowDay()?'Scheduled':'Unpaid';
   if(bill.status==='skipped')return 'Skipped';
   if(bill.date<nowDay())return 'Overdue';
   return bill.date===nowDay()?'Due today':'Due';
@@ -550,31 +557,22 @@ function billLabel(bill){
 function billRow(bill){
   const {billId,date,status,title,amount,frequency,phone}=bill;
   const ref=billId+':'+date,paid=status==='paid',skip=status==='skipped';
-  const tick=skip?click('billDue:'+ref,ico('repeat',15),'icon link','Restore '+title):
+  const scheduled=bill.directDebit&&!skip&&!paid&&date>nowDay();
+  const tick=skip?click((bill.directDebit?'billAuto:':'billDue:')+ref,ico('repeat',15),'icon link','Restore '+title):
+    scheduled?click('billView:'+ref,ico('repeat',16),'icon bill-automatic','Scheduled Direct Debit · '+title):
     click((paid?'billDue:':'billPaid:')+ref,paid?ico('check',15):'','tick',(paid?'Mark unpaid':'Mark paid')+' · '+title+' · '+billDay(date));
-  const caption=billLabel(bill)+(date===nowDay()&&status==='due'?'':' · '+dayName(date));
+  const caption=billLabel(bill)+(date===nowDay()&&status==='due'&&!bill.directDebit?'':' · '+dayName(date));
   return `<div class="row bill-row ${status}">${tick}
     <button type="button" class="rowbody" data-act="billView:${ref}">
-      <span class="rowtext"><strong>${esc(title)}</strong><small class="${status==='due'&&date<nowDay()?'late':''}">${caption} · ${billFrequencies[frequency]}${phone&&status==='due'?ico('phone',13):''}</small></span>
+      <span class="rowtext"><strong>${esc(title)}</strong><small class="${status==='due'&&date<nowDay()?'late':''}">${caption} · ${bill.directDebit?'Direct Debit':billFrequencies[frequency]}${phone&&status==='due'?ico('phone',13):''}</small></span>
       <strong>${money(amount)}</strong>${ico('right',16)}
     </button></div>`;
 }
-// Look past paid and skipped dates without expanding years of future payments.
-function firstUnpaid(){
-  const excluded=new Set(state.billEvents.filter(e=>e.status!=='due').map(e=>e.billId+':'+e.date));
-  let first;
-  for(const bill of state.bills){
-    let date=bill.date;
-    while(date&&excluded.has(bill.id+':'+date))date=nextBillDate(bill,addDays(date,1));
-    if(date&&(!first||date<first.date))first={date,id:bill.id};
-  }
-  return first&&billOn(first.id,first.date);
-}
 function upcomingBill(){
-  const next=firstUnpaid();
+  const next=firstUnpaidBill(state);
   if(!next)return '';
   return `<button type="button" class="row next-bill" data-act="billView:${next.billId}:${next.date}">
-    <span class="rowtext"><small class="${next.date<nowDay()?'late':''}">${ico('repeat',14)}${next.date<nowDay()?'Overdue bill':'Next bill'} · ${dayName(next.date)}</small>
+    <span class="rowtext"><small class="${next.date<nowDay()?'late':''}">${ico('repeat',14)}${next.date<nowDay()?'Overdue bill':next.directDebit?'Next Direct Debit':'Next bill'} · ${dayName(next.date)}</small>
     <strong>${esc(next.title)}</strong></span><strong>${money(next.amount)}</strong>${ico('right',16)}</button>`;
 }
 function scheduleList(){
@@ -583,37 +581,39 @@ function scheduleList(){
   if(!active.length)return '';
   return `<details class="bill-group" id="schedules"><summary>All bill schedules (${active.length})</summary>
     ${active.map(({bill:b,date})=>`<button class="row" type="button" data-act="billView:${b.id}:${date}">
-      <span class="rowtext"><strong>${esc(b.title)}</strong><small>${billFrequencies[b.frequency]} · ${dayName(date)}</small></span>
+      <span class="rowtext"><strong>${esc(b.title)}</strong><small>${b.directDebit?'Direct Debit · ':''}${billFrequencies[b.frequency]} · ${dayName(date)}</small></span>
       <strong>${money(b.amount)}</strong>${ico('right',16)}</button>`).join('')}</details>`;
 }
 function billsCard(){
   const {first,last}=billMonthFor(billMonth||nowDay());
   const {bills,billsPaid,billsDue}=spendingBetween(state,first,last);
   const pending=bills.filter(b=>b.status==='due'),closed=bills.filter(b=>b.status!=='due');
-  const today=nowDay(),current=today>=first&&today<=last,earliest=firstUnpaid();
+  const today=nowDay(),current=today>=first&&today<=last,earliest=firstUnpaidBill(state);
   const stat=(label,n)=>`<div><small>${label}</small><strong>${money(n)}</strong></div>`;
   const jumpBack=current&&earliest&&earliest.date<first?click('billJump:'+earliest.date,ico('left',14)+'Earlier unpaid bills','link late'):'';
   const date=current?today:first;
+  const source=fundsNextMonth(state.settings)?payPeriodForMonth(first,state.settings,-1).payDate:null;
   return `<section class="card bills" id="bills"><div class="cardtop wrap"><h2>Recurring bills</h2>${click('billAdd:'+date,ico('plus',16)+'Add bill','btn primary')}</div>
     <div class="bill-bar"><div class="bill-range">
       ${click('billMonth:-1',ico('left',17),'icon outline','Previous bill month')}
       <strong>${pretty(first,{month:'long',year:'numeric'})}</strong>
       ${click('billMonth:1',ico('right',17),'icon outline','Next bill month')}
       ${current?'':click('billMonth:0','This month','link')}</div>${jumpBack}</div>
+    ${source?`<p class="bill-source">${ico('wallet',15)}Budgeted from your ${billDay(source)} pay</p>`:''}
     ${bills.length?`<div class="bill-stats" aria-live="polite">${stat('Still due',billsDue)}${stat('Paid',billsPaid)}${stat('Total bills',billsPaid+billsDue)}</div>`:''}
     ${pending.map(billRow).join('')}
-    ${pending.length?'':`<p class="bill-empty">${bills.length?ico('check',18)+' All sorted for this month.':state.bills.length?'No bills due this month.':'Add a regular payment like rent or your phone bill. Tick each payment when it’s paid.'}</p>`}
+    ${pending.length?'':`<p class="bill-empty">${bills.length?ico('check',18)+' All sorted for this month.':state.bills.length?'No bills due this month.':'Add a regular payment like rent or your phone bill. Direct Debits are marked paid automatically.'}</p>`}
     ${closed.length?`<details class="bill-group" id="billclosed"><summary>Paid or skipped (${closed.length})</summary>${closed.map(billRow).join('')}</details>`:''}
     ${scheduleList()}</section>`;
 }
 function monthBudget(month){
-  const {first,last}=billMonthFor(month.payDate||month.first);
-  const {billsPaid,billsDue,committed,purchases}=spendingBetween(state,first,last);
-  if(!committed)return '';
-  const left=month.netCents-committed;
-  return `${billsPaid+billsDue?`<div class="payline">${click('billJump:'+first,'Bills this month'+ico('right',14),'link','View bills for '+pretty(first,{month:'long',year:'numeric'}))}<strong>${money(billsPaid+billsDue)}</strong></div>`:''}
-    ${purchases?`<div class="payline"><span>Other expenses</span><strong>${money(purchases)}</strong></div>`:''}
-    <div class="payline budget-left"><span>After bills &amp; expenses</span><strong class="${left<0?'late':''}">${money(left)}</strong></div>`;
+  const {billFirst,billsPaid,billsDue,committed,purchases,leftCents}=payBudget(state,month);
+  const next=fundsNextMonth(state.settings);
+  if(!committed&&!next)return '';
+  const label=pretty(billFirst,{month:'long'})+' bills';
+  return `${billsPaid+billsDue||next?`<div class="payline">${click('billJump:'+billFirst,label+ico('right',14),'link','View bills for '+pretty(billFirst,{month:'long',year:'numeric'}))}<strong>${money(billsPaid+billsDue)}</strong></div>`:''}
+    ${purchases?`<div class="payline"><span>${next?pretty(month.payDate,{month:'long'}):'Other'} expenses</span><strong>${money(purchases)}</strong></div>`:''}
+    <div class="payline budget-left"><span>After bills &amp; expenses</span><strong class="${leftCents<0?'late':''}">${money(leftCents)}</strong></div>`;
 }
 function billDialog(content){
   pop.innerHTML=content;
@@ -636,8 +636,12 @@ function billEditor(date,id){
     </div>
     <label class="checkline end-month"><input type="checkbox" name="monthEnd" ${s.monthEnd?'checked':''}>Always use the last day of the month</label>
     <div class="bill-preview" aria-live="polite"></div>
-    <label class="checkline"><input type="checkbox" name="phone" ${s.phone?'checked':''} ${canNotify?'':'disabled'}>Alert my phone at 09:00 on the due date</label>
-    <p class="hint">${state.push?'Only unpaid bills send a generic reminder. The name and amount stay on your planner.':'Set up ntfy on your planner server to receive phone alerts.'}</p>
+    <label class="checkline"><input type="checkbox" name="directDebit" ${s.directDebit?'checked':''} aria-describedby="debit-hint">Direct Debit</label>
+    <p class="hint" id="debit-hint">Automatically mark this bill as paid on each due date, without checking your bank or sending a phone alert.</p>
+    <div class="bill-alert">
+      <label class="checkline"><input type="checkbox" name="phone" ${s.phone?'checked':''} ${canNotify?'':'disabled'}>Alert my phone at 09:00 on the due date</label>
+      <p class="hint">${state.push?'Only unpaid bills send a generic reminder. The name and amount stay on your planner.':'Set up ntfy on your planner server to receive phone alerts.'}</p>
+    </div>
     ${formError}<div class="dialogfoot"><span></span>${click('close','Cancel','btn plain')}${saveBtn(id?'Save schedule':'Add bill')}</div>
   </form>`);
   const form=pop.querySelector('form');
@@ -645,7 +649,8 @@ function billEditor(date,id){
   form.elements.title.focus();
 }
 function updateBillPreview(form){
-  const {frequency,date,until,monthEnd}=form.elements;
+  const {frequency,date,until,monthEnd,directDebit}=form.elements;
+  form.querySelector('.bill-alert').hidden=directDebit.checked;
   const eligible=['monthly','quarterly'].includes(frequency.value);
   form.querySelector('.end-month').hidden=!eligible;
   if(!eligible)monthEnd.checked=false;
@@ -677,18 +682,26 @@ function billDetails(id,date){
   const info=billOn(id,date),rule=billFor(id);
   if(!info)throw new RangeError('This bill has changed. Refresh and try again.');
   const paid=info.status==='paid',skip=info.status==='skipped',ref=id+':'+date;
-  const mark=paid?'Mark unpaid':skip?'Restore payment':'Mark paid';
+  const mark=paid?'Mark unpaid':skip?'Restore payment':info.directDebit&&date>nowDay()?'Mark paid early':'Mark paid';
+  const mainAction=skip&&info.directDebit?'billAuto:':paid||skip?'billDue:':'billPaid:';
   const future=paid?nextBillDate(rule,addDays(date,1)):date;
   const seriesRef=id+':'+future;
   const cadence=billFrequencies[rule.frequency]+(rule.monthEnd?' · Month end':'');
+  let debitNote='ADHDone. marks payments paid on their due dates without checking your bank.';
+  if(info.autoPaid)debitNote='Marked paid automatically on the due date. If the payment failed, mark it unpaid for this date only.';
+  else if(skip)debitNote='This payment is skipped. Future payments stay automatic.';
+  else if(!paid&&date<=nowDay())debitNote='You marked this payment unpaid. Future payments stay automatic.';
   billDialog(`${dialogHead(esc(info.title))}
     <p class="bill-meta">${billLabel(info)} · ${billDay(date)} · ${cadence}${rule.until?' · Ends '+billDay(rule.until):''}</p>
     <div class="total">${money(info.amount)}</div>
+    ${info.directDebit?`<p class="debit-info">${ico('repeat',16)}Direct Debit</p>
+      <p class="hint">${debitNote}</p>`:''}
     ${rule.phone?`<p class="hint">${ico('phone',14)} ${state.push?'09:00 alert on unpaid due dates':'Phone alerts disconnected'}</p>`:''}
     <div class="bill-options">
-      ${click((paid||skip?'billDue:':'billPaid:')+ref,ico(paid||skip?'repeat':'check',16)+mark,'btn primary')}
+      ${click(mainAction+ref,ico(paid||skip?'repeat':'check',16)+mark,'btn primary')}
       ${!paid&&!skip?click('billSkip:'+ref,'Skip this payment','btn outline'):''}
     </div>
+    ${info.directDebit&&info.status==='due'&&date<=nowDay()?click('billAuto:'+ref,ico('repeat',15)+'Restore automatic status','link'):''}
     ${!paid&&!skip?`<details class="single-bill"><summary>Change this payment’s amount</summary>
       <form id="billamount" data-id="${id}" data-date="${date}">
         ${field('Amount (£)',amount('amount',poundField(info.amount)))}${saveBtn('Save amount')}
@@ -722,9 +735,9 @@ async function billAction(act,key,date){
     return;
   }
   if(act==='billEnd')return change({type:'bill',action:'stop',id:key,date},'Bill stopped');
-  const status={billPaid:'paid',billDue:'due',billSkip:'skipped'}[act];
+  const status={billPaid:'paid',billDue:'due',billSkip:'skipped',billAuto:'auto'}[act];
   if(status)return change({type:'bill',action:'status',id:key,date,data:{status}},
-    {paid:'Marked paid',due:'Payment restored',skipped:'Payment skipped'}[status]);
+    {paid:'Marked paid',due:'Marked unpaid',skipped:'Payment skipped',auto:'Automatic status restored'}[status]);
 }
 function saveBill(form,v){
   const {id,date}=form.dataset;
@@ -733,7 +746,7 @@ function saveBill(form,v){
     return change({type:'bill',action:'amount',id,date,data:{amount:value===billFor(id).amount?null:value}},'Payment updated');
   }
   const data={title:v.title,date:v.date,amount:pence(v.amount),until:v.until||null,
-    frequency:v.frequency,monthEnd:!!v.monthEnd,phone:!!v.phone};
+    frequency:v.frequency,monthEnd:!!v.monthEnd,directDebit:!!v.directDebit,phone:!v.directDebit&&!!v.phone};
   return change({type:'bill',action:id?'edit':'add',id:id||undefined,date,data},id?'Bill updated':'Bill added');
 }
 function monthlyBreakdown(m,i){
@@ -751,7 +764,8 @@ function monthlyBreakdown(m,i){
 }
 function moneyPage(){
   const fin=finances(state,nowDay(),offset);
-  const {spent,netCents,expenses,billsPaid,billsDue,committed}=fin;
+  const {spent,expenses,billsPaid,billsDue,billFirst,leftCents}=payBudget(state,fin,{byPeriod:true});
+  const next=fundsNextMonth(state.settings);
   const months=payMonths();
   const outside=months[0].first<'2026-04-06'||months[1].last>'2027-04-05';
   return `<div class="columns finance">${months.map(monthlyBreakdown).join('')}</div>
@@ -760,12 +774,12 @@ function moneyPage(){
     ${billsCard()}
     <details class="fold" id="periodpay"><summary>Pay period &amp; spending</summary>${rangeBar(fin)}${fin.payDate?`<p class="payrange">Payday ${pretty(fin.payDate,{day:'numeric',month:'long',year:'numeric'})}</p>`:''}<div class="columns finance">${payCard(fin,true)}
     <section class="card"><div class="cardtop"><h2>Spending</h2>${click('new:expenses:'+periodDate(fin),ico('plus',17)+'Expense','link')}</div>
-    <p class="faint">${billsPaid+billsDue?'After bills &amp; expenses':'After recorded expenses'}</p><div class="total">${money(netCents-committed)}</div>
+    <p class="faint">${next?'After '+pretty(billFirst,{month:'long'})+' bills &amp; period expenses':billsPaid+billsDue?'After bills &amp; expenses':'After recorded expenses'}</p><div class="total">${money(leftCents)}</div>
     <p class="subtle">${money(spent)} spent${billsPaid?' including '+money(billsPaid)+' in paid bills':''}${billsDue?' · '+money(billsDue)+' still due':''}</p>
     ${expenses.length?expenses.sort(byDate).reverse().map(e=>`<button class="row expense" type="button" data-act="edit:expenses:${e.id}"><span class="rowtext"><strong>${esc(e.title)}</strong><small>${dayName(e.date)}</small></span><strong>${money(e.amount)}</strong>${ico('right',16)}</button>`).join(''):emptyBlock('wallet','No other expenses','Record individual purchases here.')}</section></div></details>
   <details class="fold notes" id="assumptions"><summary>How pay is estimated</summary>
   <p>${state.settings.cycle==='payday'?'This month and next month show the full pay due on each payday. A shift counts on the day it starts, including overnight work. The cutoff day is included. Pay period &amp; spending opens on the period you are working in today.':'The two monthly figures use each shift’s start date. When a pay period spans two months, each month gets its share of take-home pay based on gross earnings. Open Pay period &amp; spending for your full pay cycle.'}</p>
-  <p>Monthly balances use bills due and expenses recorded in that calendar month. The pay period view uses the dates shown. Paid bills count once, unpaid bills are set aside and skipped payments are excluded.</p>
+  <p>${next?'With payday on the last day, each pay covers the next calendar month’s bills. Other expenses stay in the month or pay period where you recorded them.':'Monthly balances use bills due and expenses recorded in that calendar month. The pay period view uses the dates shown.'} Paid bills count once, unpaid bills are set aside and skipped payments are excluded.</p>
   ${state.settings.cycle==='custom'&&![7,14,28].includes(state.settings.cycleDays)?'<p>For this custom interval, PAYE and NI thresholds are estimated in proportion to a 365-day year.</p>':''}
   ${fin.first<'2026-04-06'||fin.last>'2027-04-05'?'<p class="late">This period includes dates outside the 2026/27 tax year. The figures use 2026/27 rates.</p>':''}
   <p>${state.settings.cycle==='custom'?'Every '+state.settings.cycleDays+' days':cycles[state.settings.cycle]} · Tax code ${esc(state.settings.taxCode)} · NI category ${state.settings.ni}. Pay includes ${fin.worked} work shifts and ${fin.shifts.length-fin.worked} leave days, including future entries. The current settings apply to every period.</p>
@@ -831,7 +845,7 @@ function payDatePreview(s){
   return [0,1].map(i=>{
     const {first,last,payDate}=payPeriodForMonth(nowDay(),s,i);
     return `<div><span>${show(first)} – ${show(last)}</span><b>Paid ${show(payDate)}</b></div>`;
-  }).join('')+`<small>${s.payDay<s.cutoffDay?'Paid the month after cutoff.':'Paid in the cutoff month.'} Dates follow the calendar, including weekends.</small>`;
+  }).join('')+`<small>${s.payDay<s.cutoffDay?'Paid the month after cutoff.':'Paid in the cutoff month.'} Dates follow the calendar, including weekends.${fundsNextMonth(s)?' Each payday covers the following month’s bills.':''}</small>`;
 }
 function updatePayDates(form,changed){
   const {periodStart,cutoffDay,payDay}=form.elements;
@@ -1382,7 +1396,7 @@ document.addEventListener('input',e=>{
   const el=e.target, form=el.form;
   if(!form)return;
   if(form.id==='billform'){
-    if(['date','frequency','monthEnd','until'].includes(el.name))updateBillPreview(form);
+    if(['date','frequency','monthEnd','until','directDebit'].includes(el.name))updateBillPreview(form);
     return;
   }
   if(form.id==='weekform'){

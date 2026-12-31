@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { billsBetween, changeBill, nextBillDate } from '../app/public/bills.mjs';
+import { billsBetween, changeBill, firstUnpaidBill, nextBillDate } from '../app/public/bills.mjs';
 import { changeState, finances, freshState, spendingBetween } from '../app/public/model.mjs';
 
 const base = {title:'Water', amount:2400, date:'2024-01-31', frequency:'monthly'};
@@ -195,4 +195,93 @@ test('ordinary entry commands cannot modify internal bill schedules or events', 
     assert.throws(() => apply(state, {type:'delete', collection, id:row.id}), RangeError);
   }
   assert.deepEqual(state, before);
+});
+
+const midnight = Date.parse('2026-06-30T23:00:00Z'); // 1 July in London
+const debit = {...base, date:'2026-07-01', directDebit:true};
+const debitChange = (state, action, date, data, now = midnight) =>
+  changeState(state, {type:'bill', action, id:state.bills.at(-1).id, date, data}, randomUUID, now);
+const july = (state, now = midnight) => billsBetween(state, debit.date, debit.date, now)[0];
+
+test('direct debits roll over at local midnight without payments being written or charges duplicated', () => {
+  const state = add({...debit,phone:true}, {...freshState(), settings:{zone:'Europe/London'}});
+  assert.deepEqual([state.bills[0].directDebit, state.bills[0].phone], [1, 0]);
+  const before = structuredClone(state);
+  assert.equal(july(state, midnight - 1).status, 'due');
+  assert.equal(july(state, midnight - 1).autoPaid, false);
+  assert.equal(july(state).status, 'paid');
+  assert.equal(july(state).autoPaid, true);
+  const gmt = {...state, settings:{zone:'Etc/GMT'}};
+  assert.equal(july(gmt).status, 'due');
+  assert.equal(july(gmt, midnight + 3600000).status, 'paid');
+  assert.equal(firstUnpaidBill(state, midnight - 1).date, debit.date);
+  assert.equal(firstUnpaidBill(state, midnight).date, '2026-08-01');
+  assert.deepEqual(state, before);
+});
+
+test('a missed direct debit stays unpaid through corrections until automatic tracking is restored', () => {
+  let state = add(debit, {...freshState(), settings:{zone:'Europe/London'}});
+  state = debitChange(state, 'amount', debit.date, {amount:3100}, midnight - 1);
+  assert.equal(july(state).autoPaid, true);
+  assert.equal(july(state).amount, 3100);
+  state = debitChange(state, 'status', debit.date, {status:'due'});
+  state = debitChange(state, 'amount', debit.date, {amount:3200});
+  state = JSON.parse(JSON.stringify(state));
+  const later = Date.parse('2026-09-20T12:00Z');
+  assert.equal(july(state, later).status, 'due');
+  assert.equal(july(state, later).autoPaid, false);
+  assert.deepEqual(firstUnpaidBill(state, later), july(state, later));
+  state = debitChange(state, 'status', debit.date, {status:'auto'}, later);
+  assert.equal(july(state, later).autoPaid, true);
+  assert.equal(july(state, later).amount, 3200);
+  assert.equal(firstUnpaidBill(state, later).date, '2026-10-01');
+  state = debitChange(state, 'amount', debit.date, {amount:null}, later);
+  assert.deepEqual(state.billEvents, []);
+});
+
+test('prepayments and skips override automatic status, and undoing in advance restores the due-date rule', () => {
+  let state = add(debit, {...freshState(), settings:{zone:'Europe/London'}});
+  const mark = (status, now) => { state = debitChange(state, 'status', debit.date, {status}, now); };
+  mark('paid', midnight - 1);
+  assert.equal(july(state, midnight - 1).status, 'paid');
+  assert.equal(july(state).autoPaid, false);
+  mark('due', midnight - 1);
+  assert.equal(july(state, midnight - 1).status, 'due');
+  assert.equal(july(state).autoPaid, true);
+  mark('skipped', midnight - 1);
+  assert.equal(july(state).status, 'skipped');
+  assert.equal(firstUnpaidBill(state, midnight - 1).date, '2026-08-01');
+  mark('auto', midnight);
+  assert.equal(july(state).autoPaid, true);
+  assert.deepEqual(state.billEvents, []);
+});
+
+test('a schedule edit keeps prior direct debit dates and exceptions on the historical segment', () => {
+  let state = add(debit, {...freshState(), settings:{zone:'Europe/London'}});
+  state = debitChange(state, 'status', debit.date, {status:'due'});
+  state = debitChange(state, 'edit', '2026-08-01', {...base,date:'2026-08-01',amount:3400});
+  assert.equal(state.bills.at(-1).directDebit, 1);
+  state = debitChange(state, 'edit', '2026-09-01', {...base,date:'2026-09-01',directDebit:false});
+  const later = Date.parse('2026-12-01T12:00Z');
+  const rows = billsBetween(state, debit.date, '2026-09-30', later);
+  assert.deepEqual(rows.map(b => [b.directDebit,b.amount,b.status,b.autoPaid]), [
+    [1,2400,'due',false], [1,3400,'paid',true], [0,2400,'due',false],
+  ]);
+  assert.deepEqual(firstUnpaidBill(state, later), rows[0]);
+});
+
+test('old bills remain manual and the next unpaid lookup skips settled and expired schedules', () => {
+  const old = add(base);
+  delete old.bills[0].directDebit;
+  assert.equal(firstUnpaidBill(old, midnight).directDebit, 0);
+  assert.equal(firstUnpaidBill(old, midnight).date, base.date);
+  assert.throws(() => update(old,'status',base.date,{status:'auto'}), RangeError);
+  for (const directDebit of [null,'false',2,{}]) assert.throws(() => add({directDebit}), RangeError);
+  const ended = add({date:'2000-01-01', frequency:'weekly',directDebit:1,until:'2026-01-01'}, freshState());
+  assert.equal(firstUnpaidBill(ended, midnight), undefined);
+  let state = add({...debit, title:'Broadband'}, ended);
+  state = add({...debit, title:'Apples'}, state);
+  assert.equal(firstUnpaidBill(state, midnight - 1).title, 'Apples');
+  state = debitChange(state, 'status', debit.date, {status:'paid'}, midnight - 1);
+  assert.equal(firstUnpaidBill(state, midnight - 1).title, 'Broadband');
 });

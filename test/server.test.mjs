@@ -181,6 +181,45 @@ test('adding bills to an older planner preserves expenses and saves only the sch
   assert.doesNotMatch((await request('/api/shifts.csv', { cookie:session.cookie })).data, /Internet/);
 });
 
+test('upgrading a bill schedule preserves manual history and Direct Debit exceptions across restarts', async t => {
+  const { login, restart, change } = await planner(t, db => {
+    db.exec(`
+      CREATE TABLE bills (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, amount INTEGER NOT NULL, date TEXT NOT NULL,
+        frequency TEXT NOT NULL, until TEXT, phone INTEGER NOT NULL, monthEnd INTEGER NOT NULL, anchorDay INTEGER NOT NULL
+      );
+      CREATE TABLE billEvents (
+        id TEXT PRIMARY KEY, billId TEXT NOT NULL, date TEXT NOT NULL, status TEXT NOT NULL, amount INTEGER,
+        UNIQUE (billId, date)
+      );
+      INSERT INTO bills VALUES ('old','Internet',3500,'2024-01-31','monthly',NULL,0,0,31);
+      INSERT INTO billEvents VALUES ('receipt','old','2024-01-31','paid',3100);
+    `);
+  });
+  let session = await login();
+  const timeline = () => billsBetween(session.state, '2024-01-01', '2024-04-30', Date.parse('2024-04-30T12:00Z'))
+    .map(b => [b.date,b.amount,b.status]);
+  const history = [['2024-01-31',3100,'paid'],['2024-02-29',3500,'due']];
+  assert.equal(session.state.bills[0].directDebit, 0);
+  assert.deepEqual(timeline().slice(0,2), history);
+  const data = { title:'Internet', date:'2024-03-31', frequency:'monthly', amount:3700, directDebit:true };
+  await change(session, {type:'bill', action:'edit', id:'old', date:data.date, data});
+  const correction = {type:'bill', action:'status', id:'old', date:data.date};
+  await change(session, {...correction, data:{status:'due'}});
+  await restart();
+  session = await login();
+  assert.equal(session.state.bills.find(b => b.id === 'old').directDebit, 1);
+  assert.deepEqual(timeline(), [...history,['2024-03-31',3700,'due'],['2024-04-30',3700,'paid']]);
+  await change(session, {...correction, data:{status:'auto'}});
+  await change(session, {type:'bill', action:'add', data:{...data, title:'Gas', date:'2025-01-01'}});
+  await restart();
+  session = await login();
+  assert.equal(session.state.bills.find(b => b.title === 'Gas').directDebit, 1);
+  assert.deepEqual(timeline(), [...history,['2024-03-31',3700,'paid'],['2024-04-30',3700,'paid']]);
+  assert.equal(session.state.billEvents.length, 1);
+  assert.equal(session.state.billEvents[0].id, 'receipt');
+});
+
 test('a schedule split keeps earlier bill alerts with their dates without leaking the delivery ledger', async t => {
   const { login, change, database, restart } = await planner(t);
   const session = await login();

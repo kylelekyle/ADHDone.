@@ -91,11 +91,11 @@ export async function processBillAlerts(db, { env = process.env, now, fetchImpl 
       const zone = db.prepare("SELECT json_extract(value,'$.zone') AS zone FROM profile WHERE id=1").get().zone ?? 'Etc/GMT';
       if (!timeInZone(timestamp, zone).startsWith('09:')) return;
       const date = dateInZone(timestamp, zone);
-      const bills = db.prepare(`SELECT * FROM bills WHERE phone=1 AND date<=? AND (until IS NULL OR until>=?)
+      const bills = db.prepare(`SELECT * FROM bills WHERE phone=1 AND directDebit=0 AND date<=? AND (until IS NULL OR until>=?)
         AND NOT EXISTS (SELECT 1 FROM billAlerts WHERE billId=bills.id AND date=?)`).all(date, date, date);
       if (!bills.length) return;
       const billEvents = db.prepare('SELECT * FROM billEvents WHERE date=?').all(date);
-      const due = billsBetween({ bills, billEvents }, date, date).find(b => b.status === 'due');
+      const due = billsBetween({ bills, billEvents, settings:{zone} }, date, date, timestamp).find(b => b.status === 'due');
       if (!due) return;
       const claim = db.prepare(`INSERT OR IGNORE INTO billAlerts (billId,date,status)
         VALUES (?,?,'sending') RETURNING id`).get(due.billId, date);

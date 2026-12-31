@@ -11,10 +11,12 @@ Open **Money → Bills → Add bill**. Enter the amount, first due date and freq
 
 - **Today** shows the earliest unpaid bill. **Calendar** shows bills on their due dates. In **Money**, move between months or use **All bill schedules** to find less frequent bills.
 - Tick a payment to mark it paid. Tap its name to skip it, adjust one amount or change or stop the schedule from that date. You can undo a payment or a skip under **Paid or skipped**. Earlier payments are retained. To correct a paid amount, mark it unpaid first.
-- The monthly cards subtract bills by their due date and other expenses by their recorded date. The pay period view uses your configured cutoff instead. Marking a bill paid moves it from still due to spent. Skipped payments are excluded. Record a payment once, either as a bill or as an expense. Existing expenses stay as entered.
+- For **Direct Debit**, tick the box when adding a bill or select the next payment and choose **Edit schedule**. Future payments show as scheduled. On the due date in the planner’s time zone, each payment moves to **Paid or skipped** as **Auto-paid**, even if the planner was offline. No phone alerts are sent for Direct Debits. If one fails, select **Mark unpaid**. This changes only that payment. You can skip, correct or restore it without affecting future payments.
+- With **Payday → Last day**, each payday covers the following calendar month’s recurring bills. December pay covers January bills and January pay covers February bills. Select the linked month on a pay card to see its bills. Other paydays use the same calendar month on the cards and the work period in the detailed view. One-off expenses always stay in their recorded month or period.
+- Marking a bill paid moves it from still due to spent. Skipped payments are excluded. Record a payment once, either as a bill or as an expense. Existing expenses stay as entered.
 - If ntfy is configured, optionally enable a generic 09:00 reminder on each unpaid due date. The server checks during the 09:00 hour in the planner’s time zone. It needs to be running and connected. No bill names or amounts are sent.
 
-Payment status is manual. ADHDone. does not initiate payments or check your bank account.
+Existing bills stay manual until you select Direct Debit. Automatic status is a budgeting assumption. ADHDone. does not initiate payments or check your bank account.
 
 ## Shift presets
 
@@ -26,7 +28,7 @@ Select any button and choose **Edit preset** to rename it or **Remove** to take 
 
 Go to **Money → Set pay dates** or **Settings → Pay cycle → Custom monthly dates**. Pick a cutoff and payday. The start date tracks the day after the last cutoff. Changing the start date also moves the cutoff to keep each shift in exactly one period.
 
-For example, work from 26 November through 25 December belongs to the December payslip with a payday on the 28th. Change payday to the 5th and it belongs to the January payslip instead. Today and Money show estimates for the month you get paid. The shift log and spending view use the active work period.
+For example, work from 26 November through 25 December belongs to the December payslip with a payday on the 28th. Change payday to the 5th and it belongs to the January payslip instead. Today and Money show estimates for the month you get paid. The shift log and detailed spending view open on the active work period. Choosing **Last day** assigns the following month’s bills to each payday without changing your cutoff.
 
 Short months use the last available day. Payday follows the next month if its selected day is earlier than the selected cutoff, even when February shortens both. There is no automatic bank holiday or weekend adjustment. An overnight shift belongs to its start date.
 

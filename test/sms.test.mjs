@@ -162,14 +162,14 @@ function billSetup(t) {
   db.exec(`CREATE TABLE profile (id INTEGER PRIMARY KEY, value TEXT);
     INSERT INTO profile VALUES (1, '{"zone":"Europe/London"}');
     CREATE TABLE bills (id TEXT PRIMARY KEY, title TEXT, amount INTEGER, date TEXT, frequency TEXT,
-      until TEXT, phone INTEGER, monthEnd INTEGER, anchorDay INTEGER);
+      until TEXT, phone INTEGER, monthEnd INTEGER, anchorDay INTEGER, directDebit INTEGER);
     CREATE TABLE billEvents (id TEXT PRIMARY KEY, billId TEXT, date TEXT, status TEXT, amount INTEGER);`);
   initBillAlerts(db);
-  const insert = db.prepare("INSERT INTO bills VALUES (?,?,98765,?,'monthly',?,?,0,?)");
+  const insert = db.prepare("INSERT INTO bills VALUES (?,?,98765,?,'monthly',?,?,0,?,?)");
   return {
     db,
-    add(id, { date = '2026-05-01', until = null, phone = 1 } = {}) {
-      insert.run(id, 'Private ' + id, date, until, phone, +date.slice(-2));
+    add(id, { date = '2026-05-01', until = null, phone = 1, directDebit = 0 } = {}) {
+      insert.run(id, 'Private ' + id, date, until, phone, +date.slice(-2), directDebit);
     },
     tick: (at, fetchImpl, settings = env) => processBillAlerts(db, { now: Date.parse(at), env: settings, fetchImpl }),
   };
@@ -205,6 +205,20 @@ test('bill alerts follow the planner clock for each due date without disclosing 
   await tick('2026-12-01T09:59:59Z', send);
   assert.equal(calls.length, 2);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM billEvents').get().n, 3);
+});
+
+test('Direct Debits never send alerts, even with stale phone flags and an unpaid exception', async t => {
+  const { db, add, tick } = billSetup(t);
+  add('Automatic', { directDebit: 1 });
+  add('Exception', { directDebit: 1 });
+  add('Manual');
+  db.exec("INSERT INTO billEvents VALUES ('override','Exception','2026-05-01','unpaid',NULL)");
+  let calls = 0;
+  const send = () => { calls++; return accepted(); };
+  await tick('2026-05-01T08:10:00Z', send);
+  await tick('2026-05-01T08:20:00Z', send);
+  assert.equal(calls, 1);
+  assert.deepEqual(db.prepare('SELECT billId FROM billAlerts').all().map(b => b.billId), ['Manual']);
 });
 
 test('overlapping bill checks claim once and respect edits during an outstanding request', async t => {

@@ -151,7 +151,15 @@ footer{font-size:12px;text-align:center;margin-top:24px}
 .bill-row.paid .tick{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .bill-row.skipped .rowbody{color:var(--muted)}
 .bill-row.skipped .rowbody>strong{text-decoration:line-through}
-.bill-row.skipped .icon{width:21px}
+.bill-row.skipped .icon,.bill-row .bill-automatic{width:21px}
+.bill-automatic,.monthpay .month-balance{color:var(--accent)}
+.bill-automatic{position:relative;flex-shrink:0}
+.bill-automatic:after{position:absolute;inset:-3px -9px;content:""}
+.bill-source,.debit-info{display:flex;gap:7px;align-items:center;margin-top:12px;color:var(--accent);font-size:13px}
+.debit-info{font-size:14px;font-weight:600}
+#billform .checkline+.hint{margin:6px 0 0 28px}
+#billform .bill-preview{margin-top:11px}
+#billform .checkline{margin-top:12px}
 .bill-row .rowbody>strong{flex-shrink:0}
 .bill-row .rowbody>svg{color:var(--muted)}
 .bill-options{margin-block:16px}

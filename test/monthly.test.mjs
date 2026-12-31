@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { finances, freshState, monthPay } from '../app/public/model.mjs';
+import { finances, freshState, monthPay, payBudget } from '../app/public/model.mjs';
 
 const columns = ['grossCents', 'netCents', 'taxCents', 'niCents'];
 function planner(settings, entries) {
@@ -36,6 +36,57 @@ test('a payday month includes the full period even when the month and payday hav
   const deferred=monthPay(state,'2026-12-31',1);
   assert.equal(deferred.payDate,'2027-01-05');
   assert.equal(deferred.netCents,december.netCents);
+});
+
+test('December pay covers January bills once across the year boundary, independent of cutoff and payment status', () => {
+  const state=planner({cycle:'payday',cutoffDay:25,payDay:31}, [
+    ['2026-12-25',90000],['2026-12-26',63000],
+  ]);
+  state.expenses=[{date:'2026-12-18',amount:1500},{date:'2027-01-01',amount:750}];
+  state.bills=[
+    {id:'past',title:'Old',frequency:'monthly',date:'2026-12-31',until:'2026-12-31',amount:1200},
+    {id:'rent',title:'Rent',frequency:'monthly',date:'2027-01-01',amount:30000,directDebit:1},
+    {id:'end',title:'End',frequency:'monthly',date:'2027-01-31',until:'2027-01-31',amount:2300},
+    {id:'skip',title:'Skip',frequency:'yearly',date:'2027-01-15',amount:675},
+  ];
+  state.billEvents=[{billId:'skip',date:'2027-01-15',status:'skipped'}];
+  const date='2026-12-31';
+  const december=monthPay(state,date);
+  const before=payBudget(state,december,{now:Date.parse(date)});
+  assert.equal(december.grossCents,90000);
+  assert.equal(december.last,'2026-12-25');
+  assert.deepEqual([before.billFirst,before.billLast],['2027-01-01','2027-01-31']);
+  assert.deepEqual([before.billsDue,before.billsPaid,before.purchases,before.committed],[32300,0,1500,33800]);
+  assert.equal(before.leftCents,december.netCents-33800);
+  const paid=payBudget(state,december,{now:Date.parse('2027-01-01')});
+  assert.equal(paid.billsPaid,30000);
+  assert.equal(paid.billsDue,2300);
+  assert.equal(paid.leftCents,before.leftCents);
+  const period=finances(state,'2026-12-25');
+  assert.equal(payBudget(state,period,{byPeriod:true}).leftCents,before.leftCents);
+  const january=monthPay(state,date,1);
+  const second=payBudget(state,january);
+  assert.equal(january.grossCents,63000);
+  assert.deepEqual([second.billFirst,second.billLast,second.committed],['2027-02-01','2027-02-28',30750]);
+});
+
+test('the last-day choice handles leap February but a fixed early payday retains calendar budgeting', () => {
+  const state=planner({cycle:'payday',cutoffDay:25,payDay:31},[]);
+  const date='2028-02-01';
+  state.bills=[{id:'test',title:'Yearly',frequency:'yearly',date:'2028-02-29',amount:5000}];
+  const january=payBudget(state,monthPay(state,date,-1));
+  assert.equal(january.billLast,'2028-02-29');
+  assert.equal(january.committed,5000);
+  const february=monthPay(state,date);
+  assert.equal(february.payDate,'2028-02-29');
+  assert.equal(payBudget(state,february).billFirst,'2028-03-01');
+  assert.equal(payBudget(state,february).committed,0);
+  for (const payDay of [5,28,29]) {
+    state.settings.payDay=payDay;
+    const current=payBudget(state,monthPay(state,date));
+    assert.equal(current.billFirst,date);
+    assert.equal(current.committed,5000);
+  }
 });
 
 test('overnight shifts, SSP and expenses are assigned once across a cutoff',()=>{

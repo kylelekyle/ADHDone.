@@ -149,9 +149,9 @@ export function finances(state, date, offset=0) {
 
 // Bills belong to their due date, even if ticked early. Paying moves the
 // amount from reserved to spent, without creating a second expense.
-export function spendingBetween(state, first, last) {
+export function spendingBetween(state, first, last, {billFirst=first, billLast=last, now=Date.now()}={}) {
   const expenses = state.expenses.filter(e => e.date >= first && e.date <= last);
-  const bills = billsBetween(state, first, last);
+  const bills = billsBetween(state, billFirst, billLast, now);
   const purchases = expenses.reduce((total, e) => total + e.amount, 0);
   let billsPaid = 0, billsDue = 0;
   for (const bill of bills) {
@@ -160,6 +160,24 @@ export function spendingBetween(state, first, last) {
   }
   const spent = purchases + billsPaid;
   return {expenses, bills, purchases, billsPaid, billsDue, spent, committed: spent + billsDue};
+}
+
+// Only the explicit "Last day" payday funds the following month. A fixed
+// 28th that happens to fall on February's last day keeps its usual behaviour.
+export function fundsNextMonth(settings) {
+  return settings.cycle === 'payday' && settings.payDay === 31;
+}
+
+// Work dates still determine wages, and one-off expenses stay in the range
+// where they were recorded. Only the recurring bill window moves forward.
+export function payBudget(state, pay, {byPeriod=false, now=Date.now()}={}) {
+  const calendar = {cycle:'monthly', monthStart:1};
+  const payday = pay.payDate ?? pay.first;
+  const range = byPeriod ? pay : periodFor(payday, calendar);
+  const window = fundsNextMonth(state.settings) ? periodFor(payday, calendar, 1) : range;
+  const billFirst = window.first, billLast = window.last;
+  const spending = spendingBetween(state, range.first, range.last, {billFirst, billLast, now});
+  return {...spending, billFirst, billLast, leftCents: pay.netCents - spending.committed};
 }
 
 function periodTotals(state, period) {

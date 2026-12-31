@@ -35,6 +35,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS due ON reminders(smsStatus, done, dueMs);
   UPDATE reminders SET smsStatus='failed' WHERE smsStatus='sending';
 `);
+// Existing bills stay manual unless their schedule is explicitly changed.
+if (!db.prepare('PRAGMA table_info(bills)').all().some(c => c.name === 'directDebit')) {
+  db.exec('ALTER TABLE bills ADD COLUMN directDebit INTEGER NOT NULL DEFAULT 0 CHECK(directDebit IN (0,1))');
+}
 const shiftColumns = db.prepare('PRAGMA table_info(shifts)').all().map(c=>c.name);
 if(!shiftColumns.includes('kind')) db.exec("ALTER TABLE shifts ADD COLUMN kind TEXT DEFAULT 'work'");
 if(!shiftColumns.includes('leaveCents')) db.exec("ALTER TABLE shifts ADD COLUMN leaveCents INTEGER");
