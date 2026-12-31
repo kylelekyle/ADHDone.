@@ -2,6 +2,8 @@ import { addDays, dateInZone, timeInZone, calculateShift } from './pay.mjs';
 import { billsBetween, nextBillDate } from './bills.mjs';
 import { focusData } from './focus.mjs';
 import { financeData } from './budget.mjs';
+import { onDate } from './planner.mjs';
+import { scheduledTasks } from './focus.mjs';
 import { snoozeUntil } from './repeats.mjs';
 
 export function reviewWeek(state,first,now=Date.now()) {
@@ -30,7 +32,8 @@ export function createTools(ctx) {
     }
     for(const [title,action,detail] of [['Weekly review','tools:review','Next seven days'],['Focus','nav:focus','Brain dump, routines and timer'],
       ['Budget','nav:money','Money, pay, bills, subscriptions and savings'],['Rota','nav:shifts','Shifts and leave'],['Reminders','nav:reminders','Things to remember'],
-      ['Calendar','nav:calendar','Dates'],['Settings','nav:settings','Pay cycle, appearance, phone and backups']]) add('Open',title,detail,action);
+      ['Shopping lists','life:shop','Groceries'],['Life admin','life:admin','Renewals'],['Calendar','nav:calendar','Dates and appointments'],['Settings','nav:settings','Pay cycle, appearance, phone and backups']]) add('Open',title,detail,action);
+    for(const event of state.settings.planner?.events||[])add('Event',event.title,dayName(event.date)+' · '+(event.allDay?'All day':event.start)+' · '+event.location,'cal:edit:'+event.id+':'+event.date,event.date);
     const f=focusData(state.settings);
     for(const t of f.tasks)add('Task',t.title,t.done?'Completed':'Brain dump','focus:task:'+t.id);
     for(const r of f.routines)add('Routine',r.title,r.steps.join(' · '),'focus:routine:'+r.id);
@@ -71,13 +74,19 @@ export function createTools(ctx) {
     const {last,shifts,reminders,bills}=report;
     const items=Array.from({length:7},(_,i)=>{
       const date=addDays(first,i);
+      const state=getState();
       const lines=[
+        ...state.shifts.filter(s=>s.date===addDays(date,-1)&&s.end<s.start&&s.end!=='00:00').map(s=>['00:00','edit:shifts:'+s.id,s.title,'Until '+s.end+' · From yesterday']),
+        ...onDate(state.settings,date).map(e=>[e.start,'cal:open:'+e.id+':'+date,e.title,e.allDay?'All day':e.start+'–'+e.end]),
+        ...scheduledTasks(state,date).map(t=>[t.time||'','focus:task:'+t.id,t.title,t.time||'Task']),
         ...shifts.filter(s=>s.date===date).map(s=>[s.start||'','edit:shifts:'+s.id,s.title,s.start?s.start+'–'+s.end:'Leave']),
         ...reminders.filter(r=>r.date===date).map(r=>[r.time,'edit:reminders:'+r.id,r.title,r.time+' · Reminder']),
         ...bills.filter(b=>b.date===date).map(b=>['24:00','billView:'+b.billId+':'+b.date,b.title,money(b.amount)+' · '+(b.status==='paid'?'Paid':b.directDebit?'Direct Debit':'Due')])
       ].sort(([a],[b])=>a.localeCompare(b));
-      return lines.length?`<section class="review-day"><h3>${pretty(date,{weekday:'long',day:'numeric',month:'short'})}</h3>
-        ${lines.map(([,action,title,detail])=>row(action,title,detail)).join('')}</section>`:'';
+      if(state.settings.offDates?.includes(date))lines.unshift(['','day:'+date,'Day off','']);
+      if(!lines.length)lines.push(['','day:'+date,'Rota unconfirmed','Open day']);
+      return `<section class="review-day"><h3>${pretty(date,{weekday:'long',day:'numeric',month:'short'})}</h3>
+        ${lines.map(([,action,title,detail])=>row(action,title,detail)).join('')}</section>`;
     });
     show(`${dialogHead('Weekly review')}
       <div class="cardtop">${click('tools:review:'+addDays(first,-7),ico('left'),'icon','Previous seven days')}

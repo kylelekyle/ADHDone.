@@ -28,7 +28,9 @@ export function createLimits(ctx) {
         <p class="hint">Enter the full amount before bills, spending and savings are deducted.</p>
       </div>
       <label class="checkline"><input type="checkbox" name="rollover" ${rollover?'checked':''}>Roll over leftover money</label>
-      <p class="hint">Add any positive remainder to your next budget on ${dateLabel(nextPayDate)}. Continues each payday until switched off.</p>`,
+      <p class="hint">Add any positive remainder to your next budget on ${dateLabel(nextPayDate)}. Continues each payday until switched off.</p>
+      <div class="fields low-setting">${field('Warn me below (£)',input('low',pounds(plan.lowCents),moneyAttrs+' min="0.01" placeholder="Off"','number'),'wide')}</div>
+      <p class="hint">Show a quiet warning on Today and Budget when less than this is available. Applies each payday. Leave blank to turn off.</p>`,
       'Save budget');
     const {manual:toggle,opening} = form.elements;
     const update = () => {
@@ -73,7 +75,7 @@ export function createLimits(ctx) {
   function submit(form,v) {
     const {limits:action,date} = form.dataset;
     const data = action==='budget' ?
-      {date,openingCents:v.manual?pence(v.opening):null,rollover:!!v.rollover} :
+      {date,openingCents:v.manual?pence(v.opening):null,rollover:!!v.rollover,lowCents:v.low===''?null:pence(v.low)} :
       {date,category:v.category,limitCents:v.target===''?null:pence(v.target)};
     return change({type:'finance',action,data},action==='budget'?'Budget saved':data.limitCents===null?'Limit removed':'Limit saved');
   }

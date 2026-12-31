@@ -85,6 +85,9 @@ export function spendingPlan(state, today, offset = 0, now = Date.now()) {
   const from = today < plan.first ? plan.first : today;
   const days = Math.max(0, dayCount(from, plan.nextPayDate));
   const dailyCents = days ? Math.floor(Math.max(0, plan.leftCents) / days) : 0;
+  const lowCents = financeData(state).lowCents ?? null;
+  const lowBalance = lowCents !== null && plan.leftCents < lowCents && plan.availableCents > 0 &&
+    isInside(today,plan.first,plan.last);
   const categories = new Map();
   for (const item of plan.expenses) {
     const category = expenseCategories.includes(item.category) ? item.category : 'Other';
@@ -101,7 +104,55 @@ export function spendingPlan(state, today, offset = 0, now = Date.now()) {
     return [{category, amount, limitCents, remainingCents:limitCents===null?null:limitCents-amount,
       items:items.sort((a,b) => b.date.localeCompare(a.date))}];
   }).sort((a,b) => b.amount - a.amount);
-  return {...plan, pay, days, dailyCents, breakdown};
+  return {...plan, pay, days, dailyCents, breakdown, lowCents, lowBalance};
+}
+
+// Compare the last six payday budgets, ignoring planned
+// purchases beyond today. Bills and savings are not discretionary spending.
+export function spendingTrend(state, today) {
+  return Array.from({length:6}, (_,i)=>{
+    const {payDate:first,nextPayDate:next} = fundingPeriod(state.settings,today,i-5);
+    const last = next>today ? today : addDays(next,-1);
+    const amount = sum(state.expenses.filter(row=>isInside(row.date,first,last)), 'amount');
+    return {first, last, amount, days:dayCount(first,last)+1};
+  });
+}
+
+// Distinguish differences in gross pay from differences remaining after
+// recalculating the estimated deductions on the payslip's own gross figure.
+export function checkPayslip(state, pay, net, gross) {
+  const netGap = net-pay.netCents;
+  if (gross==null) return {netGap};
+  const grossGap = gross-pay.grossCents;
+  const estimate = estimatePay(gross,state.settings);
+  const deductionGap = estimate.netCents-net;
+  const matches = grossGap<0 ? pay.shifts.filter(row=>
+    calculateShift(row,state.settings).grossCents===-grossGap) : [];
+  return {netGap, grossGap, deductionGap, matches};
+}
+
+// Guidance only. The bill remains committed on its usual date. Only actual
+// transfers to and from pots change the amount available to spend.
+export function annualTargets(state, today) {
+  const pots = financeData(state).pots.filter(p=>!p.archived && p.billId);
+  const yearly = state.bills.filter(b=>b.frequency==='yearly');
+  if (!yearly.length) return [];
+  const events = new Map((state.billEvents??[]).map(e=>[e.billId+':'+e.date,e]));
+  const next = [];
+  for (const bill of yearly) {
+    for (let date=nextBillDate(bill,today);date;date=nextBillDate(bill,addDays(date,1))) {
+      const event=events.get(bill.id+':'+date);
+      if (event?.status==='paid' || event?.status==='skipped') continue;
+      if (date===today && bill.directDebit && event?.status!=='unpaid') continue;
+      next.push({billId:bill.id,title:bill.title,date,amount:event?.amount??bill.amount});
+      break;
+    }
+  }
+  return next.map(bill=>{
+    const pot=pots.find(p=>p.billId===bill.billId);
+    const saved=pot ? potBalance(state,pot) : 0;
+    return {bill,pot,saved,monthly:Math.ceil(bill.amount/12),needed:Math.max(0,bill.amount-saved)};
+  }).sort((a,b)=>a.bill.date.localeCompare(b.bill.date));
 }
 
 // Match a saved payment to its scheduled date. Changing pay settings never
@@ -239,6 +290,7 @@ export function changeFinance(state, command, makeId, now = Date.now()) {
       'Select a scheduled payday and try again.');
     if (action === 'budget') {
       const {openingCents,rollover} = data;
+      if (data.lowCents !== undefined) f.lowCents=data.lowCents===null?null:pounds(data.lowCents,1);
       check(typeof rollover === 'boolean','Choose whether to roll over money left over.');
       f.openings = f.openings.filter(o=>o.date!==date);
       if (openingCents !== null) f.openings.push({date,amount:pounds(openingCents)});
@@ -267,10 +319,19 @@ export function changeFinance(state, command, makeId, now = Date.now()) {
     check(!f.pots.some(p => p.id !== id && p.title.toLowerCase() === title.trim().toLowerCase()), 'Choose a different pot name.');
     const pot = {title:title.trim(), goalCents:pounds(data.goalCents,1),
       openingCents:pounds(data.openingCents ?? old?.openingCents ?? 0), archived:old?.archived ?? false};
+    const billId = data.billId===undefined ? old?.billId : data.billId;
+    if (billId!=null) {
+      check(billId===old?.billId || state.bills.some(b=>b.id===billId && b.frequency==='yearly' && nextBillDate(b,today)),
+        'Choose a current annual bill.');
+      check(!f.pots.some(p=>p.id!==id && !p.archived && p.billId===billId),'This bill already has a savings pot.');
+      pot.billId=billId;
+    }
     if (old) validateBalance({...pot,id},f.transfers);
     replace('pots',pot);
   } else if (action === 'archive' || action === 'restore') {
     const pot = find(f.pots);
+    if (action==='restore' && pot.billId && f.pots.some(p=>p.id!==id && !p.archived && p.billId===pot.billId))
+      throw new RangeError('Unlink the existing savings pot for this bill before restoring.');
     replace('pots', {...pot, archived:action === 'archive'});
   } else if (action === 'transfer' || action === 'removeTransfer') {
     const removing = action === 'removeTransfer';

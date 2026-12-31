@@ -6,18 +6,37 @@ A single-user planner for bringing shifts, reminders and UK pay estimates togeth
 
 ## Start on Today
 
-- **Today** shows your next commitment, up to three chosen tasks and your available spending money. For a seven-day view of work hours, outstanding bills and open reminders, go to **Calendar → Weekly review**.
+- **Today** shows your next commitment, up to three chosen tasks and your available spending money. Open **Calendar → Weekly review** for work hours, outstanding bills and reminders in the selected week.
 - **Search** (magnifying glass or Ctrl/⌘ + K) finds tasks, routine steps, reminders and their notes, shifts, days off, bills, subscriptions, expenses, payslips and pots. Try a name, category or date in YYYY-MM-DD format.
 - Under **Settings → Appearance**, select Dark, Light or Follow device. Appearance is saved on that device.
 - To [install on an iPhone](https://support.apple.com/en-gb/guide/iphone/iphea86e5236/ios), open the private planner address in Safari at home. Choose **Share → Add to Home Screen**, turn on **Open as Web App** and tap **Add**. The butterfly opens the planner in its own window. Opening it still requires access to the NAS. No public address or new router port is required.
+
+## Calendar
+
+The calendar opens on **Week**. Tap a date to see its plans, mark it off or add an event, task, reminder, shift or bill. A blank rota is unconfirmed. Overnight shifts show on both dates. Use **Month** for a longer view, the date heading to jump ahead and **Filters** to hide a group of entries. With custom pay dates, select payday to open the corresponding budget.
+
+- For an appointment, enter the start, finish, location and minutes of travel each way. An earlier finish time means the next day. Weekly, fortnightly, monthly and yearly repeats are supported. You can edit or skip one occurrence. A short month uses its last available date.
+- **Find time** shows gaps from now on days with a shift, booked holiday or confirmed day off. It leaves out sick days and allows for travel, preparation, overnight recovery and timed Focus tasks. Untimed tasks, all-day labels, bills and reminders do not reserve time. Tap a gap to schedule a task or event.
+- Under **Planning**, choose your daily search window and how much time to allow for showering, dressing, packing and rest after night work. Set a step to zero to skip it. The starting values are 09:00–18:00, 25 minutes of preparation and eight hours of rest after the return commute. Work journeys use **Settings → Shift defaults**.
+- **Today** shows a countdown for departures in the next six hours. Tap it to see when to start getting ready. Time conflicts are warnings. An event series is checked up to a year ahead on save. All-day dates can use a 09:00 phone alert. Timed events can alert at departure.
+- The optional follow-up in **Calendar → Planning** sends one additional generic push if an opted-in reminder is still open after the chosen delay. It starts switched off.
+
+## Plans on an iPhone
+
+In **Calendar → On my phone**, choose either option at home. Both are optional. Keep the NAS behind the home network and use trusted HTTPS.
+
+- **Save offline copy** stores an encrypted 14-day snapshot in the current browser or Home Screen app. Use a separate passphrase with at least 12 characters. It contains titles and times for shifts, events, tasks and open non-bill reminders. Keep sensitive information out of titles. Save again after changes to update the copy. Reopen the same app offline and unlock the read-only view, or choose **Open copy**. A saved copy survives sign-out until removed or browser data is cleared.
+- **Apple Calendar subscription** creates a private read-only link for shifts and events, covering the previous 31 days through the next 366. It excludes pay, bills, notes, locations, tasks and reminders. Copy it when it appears and [subscribe in Apple Calendar](https://support.apple.com/en-gb/guide/iphone/iph3d1110d4/ios). Refresh requires local network access. A cloud-only calendar service may be unable to reach your NAS. Anyone with the link and network access can read those titles and times. Keep the link out of shared accounts and logs. Replace or revoke it from the same menu.
+- The one-off calendar download also includes your open reminders. It does not update automatically. Revoking a subscription stops new downloads. Remove copies you already imported separately.
 
 ## Focus
 
 Capture a thought with **Today → Add new → Brain dump** or type straight into **Focus → Tasks**. Tasks need only a title. Choose up to three for today. Tomorrow, unfinished tasks return to the list. After a week the app suggests one older task at a time. You can put it aside for another week. Use the **Timer** and **Routines** tabs when you need them.
 
 - **I’m overwhelmed** hides the navigation and shows one task with an optional timer. Pick another task or return to the list when ready.
+- Tap a task to set its energy level or **Plan a time**. Pick the next marked day off, find an available slot this week or move unfinished work to tomorrow. The energy picker suggests one task at a time.
 - The Pomodoro timer offers 25 minutes of focus, then a five-minute break, with a 15-minute break every fourth round. Start each interval when ready. The deadline survives reloads. Timer completion is shown in the app.
-- Edit the morning, before-work and bedtime checklists or create your own. Ticks reset at midnight in the planner’s time zone.
+- Edit the morning, before-work and bedtime checklists or create your own. Ticks reset at midnight in the planner’s time zone. Under **Show on**, choose daily, early, late, night, after a night shift or a day marked off.
 
 ## Budget between paydays
 
@@ -35,6 +54,16 @@ For a last-day payday, 31 December funds **all** January bills, including those 
 - Tap **Savings** to set a goal and optional starting balance for each pot. Record deposits and withdrawals as you go. Existing savings do not reduce current pay.
 - In **Bills → Subscriptions**, select a recurring bill or add a new one. Review monthly costs and the 12-month forecast and set in-app renewal warnings. Removing tracking keeps the underlying bill. Stop its schedule separately when you cancel it.
 - **Pay → Extra shift calculator** shows how much another shift could add after breaks and estimated deductions. It leaves your rota unchanged.
+
+- **Trends** compares spending across six budgets. Set an optional **Warn me below** amount in **Budget settings** for a low balance warning on Budget and Today.
+- Under **Bills → Annual bills**, see how much to put aside each month for each yearly payment. Link a savings pot to track progress. Deposits are manual.
+- **Compare payslip** uses the actual gross amount when supplied to separate gross pay differences from estimated deductions. A matching shift amount is a clue to check against your records.
+
+## Life admin and shopping
+
+Open **Reminders → Life admin** for MOT, insurance, passport, driving licence, prescription and other renewals. Choose when the linked reminder should fire and set the next date after renewal. The due date appears on Calendar too.
+
+**Today → Add new → Shopping lists** opens reusable lists. Add estimated prices, tick purchases and optionally enter the final receipt total in Budget. Reuse the list for a new shop. Each checkout can only post once.
 
 ## Reminders
 
@@ -59,6 +88,8 @@ A bill can be a one-off or repeat weekly, every two weeks, every four weeks, mon
 Existing bills stay manual until you select Direct Debit. Automatic status is a budgeting assumption. ADHDone. does not initiate payments or check your bank account.
 
 ## Shift presets
+
+Under **Rota → Week options**, **Shift pattern** repeats a sequence of up to 56 days across as many as 366 days. Preview the result before applying. Existing shifts and marked days off are preserved. **Overtime** compares paid work with contracted hours over the selected week and the previous three weeks. It separately shows enhanced hours and the extra pay from shift multipliers.
 
 In **Rota → Week options**, **Copy previous week** fills empty days in a draft and leaves existing entries alone. **Clear week** prepares a draft too. Review the changes before saving. Edit split shifts separately in the shift log.
 

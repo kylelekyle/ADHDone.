@@ -1,3 +1,9 @@
+import { createCalendar } from './calendar-ui.mjs';
+import { createLife } from './life-ui.mjs';
+import { createExtras } from './extras-ui.mjs';
+import { createDevice } from './device.mjs';
+import { scheduledTasks } from './focus.mjs';
+import { onDate, shiftWindow, clashes } from './planner.mjs';
 import { createExpense } from './expense-ui.mjs';
 import { createLimits } from './limits-ui.mjs';
 import { createFocus } from './focus-ui.mjs';
@@ -98,6 +104,7 @@ function addMenu(){
   return `<div class="addwrap">
     <button type="button" class="btn quiet addnew" data-act="menu" aria-expanded="false" aria-controls="newactions" aria-label="Add new">${ico('plus',18)}<span>Add new</span></button>
     <div class="menu" id="newactions" hidden>${click('focus:add',ico('edit')+'Brain dump','menuitem')}${click('new:reminders',ico('bell')+'Add a reminder','menuitem')}
+    ${click('cal:new',ico('calendar')+'Add an event','menuitem')}${click('life:shop',ico('list')+'Shopping lists','menuitem')}
     ${click('new:shifts',ico('bag')+'Add a shift','menuitem')}${click('week:'+nowDay(),ico('calendar')+'Add a week','menuitem')}
     ${click('new:expenses',ico('wallet')+'Add an expense','menuitem')}</div></div>`;
 }
@@ -121,19 +128,19 @@ function shell(){
   document.title=labels[page]+(preview?' preview':'')+' · ADHDone.';
   const hour=Number(time.slice(0,2));
   const greeting='Good '+(hour<12?'morning':hour<18?'afternoon':'evening')+(s.name?', '+esc(s.name):'');
-  const titles={today:greeting,shifts:'Weekly rota',money:'Budget'};
+  const titles={today:greeting,shifts:'Weekly rota',money:'Budget',calendar:'Calendar'+click('cal:add:'+(calendarDay||today),ico('plus',19),'icon cal-quick','Add to selected date')};
   const heads={today:pretty(today,{weekday:'long',day:'numeric',month:'long'})+' · '+time,
-    calendar:'Shifts, bills and reminders',focus:'',money:'',
+    calendar:'',focus:'',money:'',
     shifts:rotaDateLabel(),reminders:'Things to remember',settings:''};
   const action=page==='money'?finance.tabs():
-    page==='shifts'?weekControls():page==='today'?addMenu():page==='calendar'?click('tools:review','Weekly review','btn quiet'):'';
+    page==='shifts'?weekControls():page==='today'?addMenu():page==='calendar'?calendar.tabs():'';
   root.innerHTML=`<div class="top"><div class="topbar">
    ${mark()}<nav aria-label="Planner">${['today','focus','shifts','money'].map(navButton).join('')}</nav>
    <div class="utilities">${click('tools:search',ico('search',19),'navitem utility','Search')}${['calendar','reminders','settings'].map(navButton).join('')}</div>
    </div></div>
    <main class="inner view-${page}">
    <header>${page==='money'?finance.heading():`<div><h1>${titles[page]||labels[page]}</h1>${heads[page]?`<div class="subtitle">${heads[page]}</div>`:''}</div>`}${action}</header>
-   ${({today:dashboard,focus:focus.page,shifts:shiftPage,money:finance.money,calendar:calendarPage,settings:settingsPage,reminders:reminderPage})[page]()}
+   ${({today:dashboard,focus:focus.page,shifts:shiftPage,money:finance.money,calendar:calendar.page,settings:settingsPage,reminders:reminderPage})[page]()}
    ${preview?'<footer>Sample planner · Changes reset when you reload</footer>':''}
    </main>`;
   for(const id of openPanels){const panel=document.getElementById(id);if(panel)panel.open=true;}
@@ -151,12 +158,18 @@ function agenda(){
     const t=calculateShift(shift,state.settings);
     if(t.endMs>now)entries.push({shift,t,date:shift.date,at:t.startMs,time:shift.start});
   }
+  for(const d of days(yesterday,16)){
+    for(const event of onDate(state.settings,d)){
+      if(event.endMs<=now)continue;
+      entries.push({event,date:d,at:event.startMs,time:event.allDay?'All day':clock(event.startMs)});
+    }
+  }
   entries.sort((a,b)=>a.at-b.at);
   const open=entries.filter(e=>!e.r?.done);
   const lead=entries.find(e=>e.r?.done&&e.r.id===recentDone)
     ||open.find(e=>e.r&&e.at<=now&&e.at>now-3600000)
     ||open.find(e=>e.at>=now&&e.date===today)
-    ||open.find(e=>e.shift&&e.at<now)
+    ||open.find(e=>(e.shift||e.event)&&e.at<now)
     ||open.find(e=>e.at>=now)
     ||open.find(e=>e.r);
   return {lead,rest:entries.filter(e=>e!==lead)};
@@ -164,6 +177,7 @@ function agenda(){
 function timeLabel(e){
   const minutes=Math.floor(e.at/60000)-Math.floor(Date.now()/60000);
   const date=e.date===nowDay()?'':dayName(e.date)+' · ';
+  if(e.event&&(e.event.allDay||minutes<=0))return e.event.allDay?dayName(e.date)+' · All day':'Now · Until '+clock(e.event.endMs);
   if(e.shift&&minutes<=0)return 'On shift · Until '+e.shift.end;
   if(minutes<0)return date+e.time+' · Overdue';
   if(!minutes)return e.time+' · Now';
@@ -179,6 +193,11 @@ function nextCard(e){
     meta=setup?'Set your usual pay and break, then add a shift.':'Add a reminder or plan your next shift.';
     actions=setup?click('settings:shifts','Set hourly rate'+ico('arrow',16),'btn primary')+click('new:reminders','Add reminder','btn quiet'):
       addBtn('reminders','Add reminder')+click('nav:shifts','Plan week','btn quiet');
+  }else if(e.event){
+    const ev=e.event;
+    tag=timeLabel(e);title=esc(ev.title);
+    meta=[ev.allDay?'All day':clock(ev.startMs)+' – '+clock(ev.endMs),esc(ev.location)].filter(Boolean).join(' · ');
+    actions=click('cal:open:'+ev.id+':'+ev.date,'View event','btn primary')+click('day:'+ev.date,'Calendar','btn quiet');
   }else if(e.r){
     const r=e.r;
     const snoozed=state.settings.lastSnooze?.id===r.id&&r.dueMs>Date.now();
@@ -198,6 +217,7 @@ function nextCard(e){
     <h2>${title}</h2><p>${meta}</p><div class="actions">${actions}</div></section>`;
 }
 function agendaRow(e){
+  if(e.event)return click('cal:open:'+e.event.id+':'+e.date,`<span class="clock">${e.time}</span><span class="rowtext">${esc(e.event.title)}<small>${dayName(e.date)}</small></span>${ico('right',16)}`,'row agenda');
   const {r,shift,t}=e;
   const title=r?r.title:shift.title+' · until '+shift.end;
   const action=r?'edit:reminders:'+r.id:'edit:shifts:'+shift.id;
@@ -221,12 +241,6 @@ function laterCard(rest,lead){
   ${past.length?click('nav:reminders',past.length+' overdue'+ico('arrow',15),'link late'):''}
   ${next.length?next.slice(0,4).map(agendaRow).join(''):'<p class="free">Nothing else planned.</p>'+(lead?.r?click('new:reminders',ico('plus',16)+'Add reminder','link'):click('nav:calendar',ico('calendar',16)+'Open calendar','link'))}
   </section>`;
-}
-function symbols(date,hasBill) {
-  const work=state.shifts.some(s=>workDay(s)&&(s.date===date || (s.date===addDays(date,-1)&&s.end<s.start&&s.end!=='00:00')));
-  const leave=state.shifts.some(s=>!workDay(s)&&s.date===date);
-  const reminder=state.reminders.some(r=>!r.done&&dated(r).date===date);
-  return `<span class="dots">${work?'<i class="dot green" title="Shift"></i>':''}${leave?'<i class="dot blue" title="Leave"></i>':''}${reminder?'<i class="dot orange" title="Reminder"></i>':''}${hasBill?'<i class="dot bill-dot" title="Bill"></i>':''}</span>`;
 }
 function reminderRow(item,compact=false){
   const {date,time}=dated(item);
@@ -263,7 +277,7 @@ function payMonths(){
 }
 function dashboard(){
   const {lead,rest}=agenda();
-  return nextCard(lead)+`<div class="todaycards daily-overview">${focus.today()}${finance.today()}${laterCard(rest,lead)}</div>`;
+  return nextCard(lead)+calendar.departure()+`<div class="todaycards daily-overview">${focus.today()}${finance.today()}${laterCard(rest,lead)}</div>`;
 }
 function reminderPage(){
   const items=state.reminders.filter(r=>filter==='done'?r.done:!r.done&&(filter==='open'||dated(r).date===nowDay())).sort(byTime);
@@ -279,7 +293,7 @@ function reminderPage(){
   ${visible.length?visible.map(r=>reminderRow(r)).join(''):emptyBlock('check','Nothing here',filter==='done'?'Completed reminders will appear here.':'No reminders to show.')}
   ${later.length?`<details id="more-reminders" class="bill-group"><summary>Later repeats (${later.length})</summary>
     <p class="hint">Ongoing series add more dates automatically, six weeks ahead.</p>${later.map(r=>reminderRow(r)).join('')}</details>`:''}
-  </section>${click('settings:notifications',ico('phone',17)+(state.push?'Phone alerts configured':'Set up phone alerts')+ico('right',15),'link under')}`;
+  </section>${life.links()}${click('settings:notifications',ico('phone',17)+(state.push?'Phone alerts configured':'Set up phone alerts')+ico('right',15),'link under')}`;
 }
 function rangeBar(fin){
   const s=state.settings;
@@ -441,6 +455,7 @@ function rotaOptions(){
     ${option('week:'+day,'edit','Edit week')}
     ${option('copyweek','repeat','Copy previous week')}
     ${option('rotaAdd','plus','Add a shift')}
+    ${extras.rota(weekStart())}
     ${option('rotaClear','trash','Clear week',' danger')}</div>`);
 }
 function clearDraft(confirmClear=false){
@@ -877,28 +892,6 @@ function payPage(){
 }
 
 
-function calendarPage(){
-  const date=calendarDay||nowDay(),month=date.slice(0,7);
-  const start=monday(month+'-01');
-  const dates=days(start,42);
-  while(dates.at(-7).slice(0,7)>month)dates.splice(-7);
-  const billDates=billsBetween(state,dates[0],dates.at(-1));
-  const billDays=new Set(billDates.filter(b=>b.status!=='skipped').map(b=>b.date));
-  const bills=billDates.filter(b=>b.date===date);
-  const reminders=state.reminders.filter(r=>dated(r).date===date).sort(byTime);
-  const shifts=state.shifts.filter(s=>s.date===date||(s.date===addDays(date,-1)&&s.end<s.start&&s.end!=='00:00')).sort(byDate);
-  return `<div class="columns calgrid"><section class="card month">
-    <div class="cardtop"><h2>${pretty(date,{month:'long',year:'numeric'})}</h2>
-    <div class="actions">${click('month:-1',ico('left'),'icon','Previous month')}${click('day:'+nowDay(),'Today','link')}${click('month:1',ico('right'),'icon','Next month')}</div></div>
-    <div class="monthgrid">${['M','T','W','T','F','S','S'].map(d=>'<span>'+d+'</span>').join('')}
-    ${dates.map(d=>click('day:'+d,`<b>${+d.slice(-2)}</b>${symbols(d,billDays.has(d))}`,'day'+(d===date?' selected':d===nowDay()?' current':d.slice(0,7)!==month?' outside':''),pretty(d,{weekday:'long',day:'numeric',month:'long'}))).join('')}</div>
-    <div class="legend"><i class="dot green"></i>Shift<i class="dot blue"></i>Leave<i class="dot orange"></i>Reminder<i class="dot bill-dot"></i>Bill</div></section>
-    <section class="card schedule"><div class="cardtop"><h2>${pretty(date,{weekday:'long',day:'numeric',month:'long'})}</h2></div>
-    ${state.settings.offDates?.includes(date)?'<p class="offday">Day off</p>':''}
-    ${shifts.length||reminders.length||bills.length?shifts.map(s=>(s.date!==date?'<small>Continues from yesterday</small>':'')+shiftRow(s)).join('')+bills.map(billRow).join('')+reminders.map(r=>reminderRow(r,true)).join(''):state.settings.offDates?.includes(date)?'':emptyBlock('calendar','Nothing planned','Choose what to add below.')}
-    <div class="actions">${addBtn('shifts','Shift',date)}${click('new:reminders:'+date,ico('plus',17)+'Reminder','btn outline')}${click('billAdd:'+date,ico('plus',17)+'Bill','btn outline')}</div></section></div>
-    ${download('calendar')}`;
-}
 const field=(text,contents,cls='')=>`<label class="field ${cls}"><span>${text}</span>${contents}</label>`;
 const input=(name,value='',attrs='',type='text')=>`<input type="${type}" name="${name}" value="${esc(value)}" ${attrs}>`;
 const dateInput=(value,name='date')=>input(name,value,'required min="2000-01-01" max="2099-12-31"','date');
@@ -1037,10 +1030,11 @@ function settingsPage(){
     <p class="hint">On iPhone, open ADHDone. in Safari on your home Wi-Fi. Tap Share → Add to Home Screen. Turn on Open as Web App and tap Add. The planner still needs access to your NAS.</p>`,
     notifications:()=>`<p class="statusline"><i class="dot ${state.push?'green':'orange'}"></i> ${state.push?'ntfy configured':'In-app reminders only'}</p>
     <p>${state.push?'Select “Alert my phone” when adding a reminder. In the ntfy iPhone app, subscribe on ntfy.sh using the secret topic from planner.env.':'Set NTFY_TOPIC in planner.env to a new random 32-character code, then redeploy the Docker project.'}</p>
+    ${click('cal:prefs','Follow-up reminders','link')}
     <p>${preview?'Phone alerts are unavailable in this sample.':'Your NAS sends only “A reminder is due.” to ntfy.sh. Keep the topic secret. Anyone who knows it can read and send alerts.'}</p>
     ${state.push&&!preview?click('tools:test','Send test notification','btn quiet')+'<p id="test-status" role="status"></p>':''}`,
     data:()=>`<p>${preview?'Sample data resets on reload. The NAS version saves your changes.':'Your planner is stored on this server. Downloads include private information.'}</p>
-    <div class="footlinks">${download('shifts')}${download('calendar')}</div>
+    <div class="footlinks">${download('shifts')}${download('calendar')}${click('device:menu','On my phone','link')}</div>
     ${preview?'':`<p>Automatic backups keep the latest 14 days on this NAS. You can also save five manual copies.</p>
       ${click('tools:backups',ico('download',17)+'Back up or restore','btn quiet')}`}`
   };
@@ -1431,6 +1425,16 @@ async function change(command,message) {
   if(busy)return;
   busy=true;
   try{
+    if(command.type==='week'||(command.type==='save'&&command.collection==='shifts')){
+      const draft=changeState(state,command,sampleId);
+      const problems=[];
+      for(const item of draft.shifts){
+        if(state.shifts.includes(item)||!workDay(item))continue;
+        const issue=clashes(draft,shiftWindow(item,draft.settings))[0];
+        if(issue)problems.push(pretty(item.date)+' · '+issue.reason+' '+issue.title);
+      }
+      if(problems.length&&!confirm(problems.slice(0,3).join('\n')+(problems.length>3?'\nAnd '+(problems.length-3)+' more':'')+'\nSave anyway?'))return;
+    }
     const restorePurchase=command.type==='expense'&&command.action==='undo'&&state.settings.expenseUndo?.original;
     const updated=preview?changeState(state,command,sampleId):await api('change',{...command,revision:state.revision});
     if(!updated)return;
@@ -1459,6 +1463,9 @@ async function change(command,message) {
         if(!inView)finance.pickDate(when,command.data.bill);
       }
     }
+    if(command.type==='planner'&&page==='calendar'&&command.data?.date)calendarDay=command.data.date;
+    if(command.type==='focus'&&page==='calendar'&&command.data?.date)calendarDay=command.data.date;
+    if(command.type==='extras'&&command.data?.start){pickWeek(command.data.start);offset=periodOffset(nowDay(),command.data.start,state.settings);}
     if(command.type==='payDates'){offset=0;finance.reset('pay');}
     if(command.type==='settings'){settingsSection='';offset=0;window.scrollTo(0,0);}
     if(command.type==='week'){
@@ -1498,6 +1505,10 @@ document.addEventListener('click',async e=>{
       }
       return await plannerTools.action(k,id);
     }
+    if(act==='cal')return await calendar.action(k,id,extra);
+    if(act==='device')return await device.action(k);
+    if(act==='life')return await life.handle([k,id,extra]);
+    if(act==='extras')return await extras.handle([k,id,extra]);
     if(act==='focus')return await focus.action(k,id,extra);
     if(act==='fin')return await finance.action(k,id,extra);
     if(act==='expense')return await expense.action(k,id);
@@ -1551,7 +1562,7 @@ document.addEventListener('click',async e=>{
       if(act==='new'||act==='edit')shell();
     }
     if(act==='rotaStep'){pickWeek(+k?addDays(weekStart(),Number(k)*7):nowDay());shell();return}
-    if(act==='rotaDate'){pickWeek(k);page='shifts';window.scrollTo(0,0);shell();return}
+    if(act==='rotaDate'){if(pop.open)pop.close();pickWeek(k);page='shifts';window.scrollTo(0,0);shell();return}
     if(act==='close'){pop.close();return}
     if(act==='sampleexport'){toast('Downloads are available in the NAS version.');return}
     if(act==='week'){weekEditor(k||nowDay());return}
@@ -1572,11 +1583,7 @@ document.addEventListener('click',async e=>{
     if(act==='nav')return go(k);
     if(act==='period')offset=+k?offset+(+k):0;
     if(act==='filter')filter=k;
-    if(act==='day'){if(pop.open)pop.close();page='calendar';calendarDay=k;}
-    if(act==='month'){
-      const dt=new Date(calendarDay.slice(0,7)+'-01T12:00:00Z');
-      dt.setUTCMonth(dt.getUTCMonth()+Number(k));calendarDay=dt.toISOString().slice(0,10);
-    }
+    if(act==='day'){if(pop.open)pop.close();page='calendar';calendarDay=k;window.scrollTo(0,0);}
     shell();
   }catch(e){fail(e)}
 });
@@ -1632,6 +1639,7 @@ document.addEventListener('input',e=>{
   if(form.id==='entry')calcPreview(form);
 });
 document.addEventListener('change',e=>{
+  if(['caljump','calminutes'].includes(e.target.name))return calendar.control(e.target);
   if(e.target.name==='weekjump')moveWeek(e.target.value);
   if(e.target.name==='rotajump'&&e.target.value&&e.target.validity.valid){
     if(discardRota())pickWeek(e.target.value);
@@ -1643,6 +1651,9 @@ document.addEventListener('submit',async e=>{
   if(busy)return;
   const f=e.target, val=Object.fromEntries(new FormData(f));
   try{
+    if(f.hasAttribute('data-cal'))return await calendar.submit(f);
+    if(f.hasAttribute('data-life'))return await life.submit(f);
+    if(f.hasAttribute('data-extras'))return await extras.submit(f);
     if(f.hasAttribute('data-focus'))return await focus.submit(f,val);
     if(f.hasAttribute('data-finance'))return await finance.submit(f,val);
     if(f.hasAttribute('data-expense'))return await expense.submit(f,val);
@@ -1692,8 +1703,13 @@ async function restore(name){
 }
 const ctx={getState:()=>state,nowDay,clock,pretty,dayName,money,hours,click,ico,esc,opts,field,input,amount,select,formError,
   saveBtn,dialogHead,pop,root,change,toast,shell,preview,go,show:billDialog,api,restore,payPage,billsCard,
+  planSlot:(...args)=>focus.planSlot(...args),
+  dirtyRota,monday,days,reminderRow,billRow,shiftRow,onDate,scheduledTasks,
+  calendarDate:()=>calendarDay||nowDay(),setCalendarDate:d=>{calendarDay=d;},
+  openBudget:d=>{go('money');finance.pickDate(d);shell();},
   addSubscription:()=>expense.open(finance.period().billFirst,null,null,{subscription:true})};
 const expense=createExpense(ctx),limits=createLimits(ctx);
+const calendar=createCalendar(ctx),life=createLife(ctx),extras=createExtras(ctx),device=createDevice(ctx);
 const focus=createFocus(ctx), finance=createFinance(ctx), plannerTools=createTools(ctx);
 async function refresh(){
   if(root.querySelector('input:focus,textarea:focus,select:focus'))return;

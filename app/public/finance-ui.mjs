@@ -2,6 +2,7 @@ import { payPeriodForMonth, periodOffset } from './tax.mjs';
 import { billFrequencies, nextBillDate } from './bills.mjs';
 import { finances, fundsNextMonth } from './model.mjs';
 import { financeData, warningDays, fundingPeriod, spendingPlan, earningsHistory, extraShift, potBalance, subscriptionSummary } from './budget.mjs';
+import { annualTargets, checkPayslip, spendingTrend } from './budget.mjs';
 
 export function createFinance(ctx) {
   const {getState, nowDay, pretty, dayName, money, hours, click, ico, esc, field, input, select, formError,
@@ -60,6 +61,7 @@ export function createFinance(ctx) {
       <div class="eyebrow">${compact?ico('wallet',16):''}${label}</div>
       <div class="total${short?' late':''}">${known||short?money(Math.abs(p.leftCents)):'—'}</div>
       <p>${sub}</p>
+      ${p.lowBalance&&!short?`<small class="late">Low balance · below ${money(p.lowCents)}</small>`:''}
       ${!compact&&known&&p.availableCents>0?`<progress value="${percent}" max="100" aria-label="${percent}% of your budget left"></progress>`:''}
       ${compact&&known&&!p.actual&&p.openingCents==null?`<small>${status}</small>`:''}</div>`;
   }
@@ -109,12 +111,25 @@ export function createFinance(ctx) {
       </section>
       <section class="card"><div class="cardtop"><h2>${name}</h2>${button('spending','See all'+ico('right',14))}</div>
         ${recent||'<p class="budget-empty">Your purchases will appear here.</p>'}
-        ${button('categories','Category budgets'+ico('right',14),'link category-link')}
+        <div class="cash-tools">${button('categories','Category budgets'+ico('right',14),'link category-link')}
+          ${button('trend','Trends'+ico('right',14),'link category-link')}</div>
       </section>
     </div>`;
   }
   function purchaseRow(e){
     return click('edit:expenses:'+e.id,`<span class="rowtext"><strong>${esc(e.title)}</strong><small>${dayName(e.date)}${e.category&&e.category!=='Other'?' · '+esc(e.category):''}</small></span><strong>${money(e.amount)}</strong>`,'row');
+  }
+  function trend() {
+    const rows=spendingTrend(getState(),nowDay());
+    const max=Math.max(...rows.map(r=>r.amount),1);
+    show(`${dialogHead('Spending trends')}
+      <p class="hint">Purchases from your last six budgets, excluding bills and savings. The current budget runs through today.</p>
+      ${rows.map((r,i)=>`<div class="target-line">
+        ${line(i===5?'Since '+pretty(r.first):pretty(r.first)+' – '+pretty(r.last),money(r.amount))}
+        <progress max="${max}" value="${r.amount}" aria-label="Spending from ${yearDate(r.first)}"></progress>
+        <small>${money(Math.round(r.amount/r.days))} per day · ${r.days} ${r.days===1?'day':'days'}</small>
+      </div>`).join('')}
+      <p class="hint">Only logged purchases appear here. A blank period may mean you have no entries yet.</p>`);
   }
   function spending(categories){
     const p=plan(),items=p.expenses.slice().reverse().sort((a,b)=>b.date.localeCompare(a.date)||(b.createdMs??0)-(a.createdMs??0));
@@ -136,12 +151,25 @@ export function createFinance(ctx) {
     if(tab==='budget')return budget(p);
     const subs=subscriptionSummary(getState(),nowDay()>=p.billFirst&&nowDay()<=p.billLast?nowDay():p.billFirst), alerts=subs.rows.filter(r=>r.warning).length;
     const label=alerts?alerts+' renewals soon':money(subs.monthCents)+' in '+month(subs.first);
-    return ctx.billsCard(p)+`<section class="card subscription-list">${bar('subscriptions','Subscriptions',label)}${subscriptionList(subs)}</details></section>`;
+    const annual=annualTargets(getState(),nowDay());
+    return ctx.billsCard(p)+`<section class="card subscription-list">${bar('subscriptions','Subscriptions',label)}${subscriptionList(subs)}</details></section>`+
+      (annual.length?`<section class="card subscription-list">${bar('annual','Annual bills',money(annual.reduce((sum,row)=>sum+row.monthly,0))+' / month')}${annualList(annual)}</details></section>`:'');
+  }
+
+  function annualList(rows) {
+    return `<p class="hint">Monthly targets divide each upcoming bill by 12. You may need more if it’s due soon. Withdraw the savings when the bill falls due to cover it in that budget.</p>
+      ${rows.map(({bill,pot,monthly,needed})=>`<div class="annual-target">
+        ${line(esc(bill.title),money(monthly)+' / month')}
+        <small>${money(bill.amount)} due ${yearDate(bill.date)}${pot?' · '+(needed?money(needed)+' left to save':'Fully saved'):''}</small>
+        ${pot?button('transfer:'+pot.id,esc(pot.title)+' · Add or withdraw'+ico('right',14)):button('pot::'+bill.billId,ico('plus',15)+'Start a savings pot')}
+      </div>`).join('')}`;
   }
 
   function potList(pots) {
     const archived = pots.filter(p => p.archived);
+    const annual=annualTargets(getState(),nowDay());
     return `<div class="cash-tools"><p>Record money set aside and money taken back.</p>${add('pot','Add pot')}</div>
+      ${annual.length?`<details><summary>Annual bills</summary>${annualList(annual)}</details>`:''}
       ${pots.filter(p => !p.archived).map(p=>{
         const balance = potBalance(getState(),p);
         return `<div class="cash-pot"><div class="payline">
@@ -210,13 +238,19 @@ export function createFinance(ctx) {
       <p class="hint">Take-home pay replaces the estimate in your budget. Your rota stays the same.</p>`,
       'Save payslip',id,p?remove('removeSlip',id):'');
   }
-  function potDialog(id) {
+  function potDialog(id, billId) {
     const p = id ? lookup(records().pots,id) : null;
+    const choices=annualTargets(getState(),nowDay()).filter(row=>!row.pot||row.pot.id===id);
+    const selected=billId??p?.billId;
+    const suggested=choices.find(row=>row.bill.billId===selected)?.bill;
+    const targets=[['','No link'],...choices.map(({bill,monthly})=>[bill.billId,bill.title+' · '+money(monthly)+'/month'])];
+    if (selected && !suggested) targets.push([selected,'No upcoming payment']);
     editor('pot',p?'Edit savings pot':'Add savings pot',
       `<div class="fields">
-        ${field('Name',input('title',p?.title,'required maxlength="48" placeholder="e.g. Holiday"'),'wide')}
-        ${field('Goal (£)',moneyField('goal',p?.goalCents,0.01))}
+        ${field('Name',input('title',p?.title??suggested?.title.slice(0,48).replace(/[\uD800-\uDBFF]$/,''),'required maxlength="48" placeholder="e.g. Holiday"'),'wide')}
+        ${field('Goal (£)',moneyField('goal',p?.goalCents??suggested?.amount,0.01))}
         ${field('Already saved (£)',moneyField('opening',p?.openingCents,0,false))}
+        ${targets.length>1?field('Annual bill (optional)',select('billId',targets,selected??''),'wide'):''}
       </div><p class="hint">Already saved is your starting balance. Use Add or withdraw to change the money available this payday.</p>
       ${p?line('Current balance',money(potBalance(getState(),p))):''}`,
       'Save pot',id,p?button((p.archived?'restore:':'archive:')+id,p.archived?'Restore':'Archive'):'');
@@ -280,9 +314,24 @@ export function createFinance(ctx) {
     const compare = (label,actual,estimate) => line('Estimated '+label,money(estimate))+
       (actual===null?'':`<small>${diff(actual-estimate)}</small>`);
     const net = pence(v.net), gross = pence(v.gross);
+    const notes=[];
+    if (net!==null && net>=0 && (gross===null || gross>=0)) {
+      const check=checkPayslip(state,pay,net,gross);
+      if (gross===null) {
+        if (check.netGap) notes.push('Enter gross pay to check earnings and deductions separately.');
+      } else {
+        if (check.grossGap) {
+          notes.push('Check shifts near the cutoff, overtime rates, leave and unpaid breaks.');
+          if (check.matches.length) notes.push('The gross difference matches the value of '+check.matches.slice(0,3).map(r=>esc(r.title)+' on '+pretty(r.date)).join(' or ')+'. This is a clue only.');
+        }
+        if (check.deductionGap) notes.push('At your actual gross pay, deductions are '+money(Math.abs(check.deductionGap))+(check.deductionGap>0?' higher':' lower')+' than estimated. Check tax, NI and other payslip adjustments.');
+        if (!check.grossGap && !check.deductionGap) notes.push('Gross and take-home pay match your rota estimate.');
+      }
+    }
     return `<small>Work from ${yearDate(pay.first)} to ${yearDate(pay.last)}</small>
       ${compare('take-home',net,pay.netCents)}${compare('gross',gross,pay.grossCents)}
-      ${gross!==null&&net!==null?compare('deductions',gross-net,pay.grossCents-pay.netCents):''}`;
+      ${gross!==null&&net!==null?compare('deductions',gross-net,pay.grossCents-pay.netCents):''}
+      ${notes.length?`<div class="slip-check"><strong>Payslip check</strong>${notes.map(note=>'<p>'+note+'</p>').join('')}</div>`:''}`;
   }
   function previewShift(v) {
     if (!v.date || !v.rate || !v.start || !v.end) return '<p class="hint">Enter your hours and rate to see an estimate.</p>';
@@ -315,7 +364,8 @@ export function createFinance(ctx) {
       tab=id;
       shell();
       window.scrollTo(0,0);
-    } else if(key==='categories'||key==='spending')spending(key==='categories');
+    } else if(key==='trend')trend();
+    else if(key==='categories'||key==='spending')spending(key==='categories');
     else if(key==='pots'){
       const pots=records().pots;
       show(`${dialogHead('Savings pots')}${potList(pots)}${formError}`);
@@ -330,7 +380,7 @@ export function createFinance(ctx) {
     } else if (key==='year') {
       historyYear = (historyYear ?? +nowDay().slice(0,4)) + Number(id);
       shell();
-    } else if (key==='pot') potDialog(id);
+    } else if (key==='pot') potDialog(id,extra);
     else if (key==='transfer') transferDialog(id,extra);
     else if (key==='transfers') transfers(id);
     else if (key==='slip') slipDialog(id,extra);
@@ -346,7 +396,7 @@ export function createFinance(ctx) {
     if (key==='slip') {
       data = {date:v.date,netCents:pence(v.net),grossCents:pence(v.gross)};
       historyYear = +v.date.slice(0,4);
-    } else if (key==='pot') data = {title:v.title,goalCents:pence(v.goal),openingCents:pence(v.opening)??0};
+    } else if (key==='pot') data = {title:v.title,goalCents:pence(v.goal),openingCents:pence(v.opening)??0,billId:v.billId||null};
     else if (key==='transfer') data = {date:v.date,potId:v.pot,amount:pence(v.value)*(v.direction==='add'?1:-1)};
     else if (key==='subscription') {
       data = {days:+v.days,billId:id||v.billId};

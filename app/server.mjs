@@ -4,7 +4,7 @@ import { plannerFile, previousKey } from './upgrade.mjs';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { changeState, repriceHolidays, defaults, collections } from './public/model.mjs';
-import { initBillAlerts, processBillAlerts, processSms, smsConfigured, testNotification } from './sms.mjs';
+import { initPlannerAlerts, processPlannerAlerts, initBillAlerts, processBillAlerts, processSms, smsConfigured, testNotification } from './sms.mjs';
 import { snapshots } from './backups.mjs';
 import { extendReminders } from './public/repeats.mjs';
 import { dateInZone } from './public/pay.mjs';
@@ -63,6 +63,9 @@ if(!fields.includes('leadMinutes')) db.exec('ALTER TABLE reminders ADD COLUMN le
 if(!fields.includes('note')) db.exec("ALTER TABLE reminders ADD COLUMN note TEXT NOT NULL DEFAULT ''");
 db.prepare('INSERT OR IGNORE INTO profile VALUES (1, ?, 0)').run(JSON.stringify(defaults));
 initBillAlerts(db);
+initPlannerAlerts(db);
+// Only the digest is stored. Replacing the link immediately revokes the old link.
+db.exec('CREATE TABLE IF NOT EXISTS calendarFeed (id INTEGER PRIMARY KEY, digest BLOB NOT NULL)');
 const backups=snapshots(db,dir,collections);
 let nextTest=0, lastExtended, lastBackupAttempt=0, backupWarning=false;
 const tables = {};
@@ -141,6 +144,8 @@ const hash = input => createHash('sha256').update(input).digest();
 const staticFiles = new Map();
 for (const name of ['index.html','app.mjs','model.mjs','holiday.mjs','bills.mjs','tax.mjs','pay.mjs','style.css','dark.css','hills.svg','mark.svg',
   'repeats.mjs','focus.mjs','focus-ui.mjs','focus.css','budget.mjs','finance-ui.mjs','finance.css','rota.mjs','rota.css',
+  'calendar-ui.mjs','planner.mjs','calendar.css','device.mjs','offline.mjs','offline.css','sw.mjs','offline.html',
+  'life.mjs','life-ui.mjs','life.css','extras.mjs','extras-ui.mjs','extras.css',
   'tools.mjs','tools.css','expense.mjs','expense-ui.mjs','expense.css','limits-ui.mjs','planner.webmanifest','apple-touch-icon.png']) {
   const type = ({html:'text/html',css:'text/css',mjs:'text/javascript',svg:'image/svg+xml',webmanifest:'application/manifest+json',png:'image/png'})[name.split('.').pop()];
   staticFiles.set(name==='index.html'?'/':'/'+name, {body:readFileSync(new URL('./public/'+name, import.meta.url)),type});
@@ -179,6 +184,11 @@ const app = createServer(async (req,res)=>{
       const {body:contents,type}=staticFiles.get(path);
       return send(200,contents,type);
     }
+    if(isGet&&/^\/calendar\/[a-f0-9]{64}\.ics$/.test(path)){
+      const feed=db.prepare('SELECT digest FROM calendarFeed WHERE id=1').get();
+      if(!feed||!timingSafeEqual(hash(path.slice(10,-4)),feed.digest))throw new HttpError(404,'Calendar unavailable.');
+      return send(200,calendarIcs(loadRecords(),Date.now(),true),'text/calendar');
+    }
     const token = req.headers.cookie?.match(/(?:^|;\s*)adhdone=([0-9a-f]{64})(?:;|$)/)?.[1];
     if(req.method==='POST' && path==='/api/login'){
       const input=await body(req);
@@ -200,6 +210,20 @@ const app = createServer(async (req,res)=>{
       return send(200,readState());
     }
     if(!(sessions.get(token)>Date.now())) throw new HttpError(401,'Sign in to your planner.');
+    if(req.method==='POST'&&path==='/api/feed'){
+      const input=await body(req);
+      if(!(sessions.get(token)>Date.now()))throw new HttpError(401,'Sign in again.');
+      if(input.action==='revoke'){
+        db.prepare('DELETE FROM calendarFeed').run();
+        return send(200,{enabled:false});
+      }
+      if(input.action==='create'){
+        const secret=randomBytes(32).toString('hex');
+        db.prepare('INSERT OR REPLACE INTO calendarFeed VALUES (1,?)').run(hash(secret));
+        return send(200,{enabled:true,path:'/calendar/'+secret+'.ics'});
+      }
+      return send(200,{enabled:!!db.prepare('SELECT id FROM calendarFeed WHERE id=1').get()});
+    }
     if(isGet && path==='/api/state') return send(200,readState());
     if(isGet && path==='/api/backups') return send(200,{items:backups.list(),warning:backupWarning});
     if(isGet && path.startsWith('/api/backups/')){
@@ -267,6 +291,7 @@ function tick() {
   for (const [id,exp] of sessions) if(exp<=Date.now()) sessions.delete(id);
   for (const [ip,box] of attempts) if(box.expires<=Date.now()) attempts.delete(ip);
   processSms(db).catch(()=>console.error('Could not process phone alerts.'));
+  processPlannerAlerts(db).catch(()=>console.error('Could not process planner alerts.'));
   processBillAlerts(db).catch(()=>console.error('Could not process bill alerts.'));
 }
 const interval=setInterval(tick,15000);

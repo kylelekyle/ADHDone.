@@ -2,6 +2,9 @@ import { addDays, calculateShift, suggestedBreak, wallTime, dateInZone, timeInZo
 import { changeBill, billsBetween } from './bills.mjs';
 import { changeExpense } from './expense.mjs';
 import { changeFinance, expenseCategories } from './budget.mjs';
+import { changePlanner } from './planner.mjs';
+import { changeLife } from './life.mjs';
+import { changeExtras } from './extras.mjs';
 import { changeFocus } from './focus.mjs';
 import { repeatDate, saveRepeating, snoozeUntil } from './repeats.mjs';
 import { holidayPay, holidayRates } from './holiday.mjs';
@@ -307,7 +310,7 @@ function shiftReminders(state, items, starts, data, makeId, now) {
 
 // The server and the disposable demo use the same validation and record operations.
 // Only the server can grant push capability or choose a persistent record ID.
-function saveWeek(state, data, makeId, now) {
+export function saveWeek(state, data, makeId, now) {
   const first = day(data?.start);
   const entries = data.entries;
   check(new Date(first).getUTCDay()===1,'Choose a week starting on Monday.');
@@ -369,6 +372,9 @@ export function changeState(state, command, makeId, now = Date.now()) {
 function applyChange(state, command, makeId, now) {
   const {type, collection, id} = command;
   const d = type==='settings' && command.section ? {...state.settings,...command.data} : command.data;
+  if (type==='planner') return changePlanner(state,command,makeId);
+  if (type==='life') return changeLife(state,command,makeId,now);
+  if (type==='extras') return changeExtras(state,command,makeId,now);
   if (type==='focus') return changeFocus(state,command,makeId,now);
   if (type==='expense') return changeExpense(state,command,makeId,now);
   if (type==='finance') return changeFinance(state,command,makeId,now);
@@ -414,9 +420,15 @@ function applyChange(state, command, makeId, now) {
       offDates:settings.offDates??[],
       ...(settings.presets ? {presets:settings.presets} : {}),
       ...(settings.finance ? {finance:settings.finance} : {}),
+      ...(settings.planner ? {planner:settings.planner} : {}),
+      ...(settings.life ? {life:settings.life} : {}),
+      ...(settings.extras ? {extras:settings.extras} : {}),
       ...(settings.focus ? {focus:settings.focus} : {}),
       ...(settings.reminderPlans ? {reminderPlans:settings.reminderPlans} : {}),
     };
+    if (next.zone !== settings.zone) {
+      for(const t of next.focus?.tasks||[]) if(t.date&&t.time) wallTime(t.date,t.time,next.zone);
+    }
     if (next.zone !== settings.zone || next.commuteMinutes !== settings.commuteMinutes) {
       const starts = new Map(state.shifts.map(s => [s.id, calculateShift(s, next).startMs]));
       // Only linked alarms follow the rota. Never resend an already delivered alert.

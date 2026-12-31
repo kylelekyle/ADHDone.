@@ -1,4 +1,5 @@
-import { calculateShift, dateInZone } from './public/pay.mjs';
+import { onDate } from './public/planner.mjs';
+import { addDays, calculateShift, dateInZone } from './public/pay.mjs';
 
 const crlf = '\r\n';
 const leaveTypes = { holiday: 'Holiday', ssp: 'SSP' };
@@ -30,13 +31,13 @@ function fold(line) {
   return result;
 }
 
-export function calendarIcs({ shifts, reminders, settings }, now = Date.now()) {
+export function calendarIcs({ shifts, reminders, settings }, now = Date.now(), subscription = false) {
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ADHDone.//Calendar//EN'];
   const stamp = 'DTSTAMP:' + utc(now);
 
   function event(kind, record, start, end, leave = '') {
     // An all-day event ends at the following local date, exclusively.
-    const instant = ms => leave
+    const instant = ms => leave || record.allDay
       ? ';VALUE=DATE:' + dateInZone(ms, settings.zone).replaceAll('-', '')
       : ':' + utc(ms);
     const title = leave && record.title !== leave ? leave + ' – ' + record.title : record.title;
@@ -54,15 +55,28 @@ export function calendarIcs({ shifts, reminders, settings }, now = Date.now()) {
     );
   }
 
+  const today=dateInZone(now,settings.zone);
+  const first=addDays(today,-31), last=addDays(today,366);
+  let count=0;
   for (const shift of shifts) {
+    if(subscription&&(shift.date<first||shift.date>last))continue;
+    count++;
     const { startMs, endMs } = calculateShift(shift, settings);
     event('shift', shift, startMs, endMs, leaveTypes[shift.kind]);
   }
-  for (const reminder of reminders) {
+  if(settings.planner?.events?.length){
+    for(let d=first;d<=last;d=addDays(d,1)){
+      for(const e of onDate(settings,d)){
+        event('event',{...e,id:e.id+'-'+d},e.startMs,e.endMs);
+        count++;
+      }
+    }
+  }
+  if(!subscription)for (const reminder of reminders) {
     if (!reminder.done) event('reminder', reminder, reminder.dueMs, reminder.dueMs + 15 * 60_000);
   }
   // An empty calendar still needs a component. Avoid inventing an event.
-  if (!shifts.length && reminders.every(r => r.done)) {
+  if (!count && (subscription || reminders.every(r => r.done))) {
     lines.push('BEGIN:VFREEBUSY', 'UID:empty-' + now + '@adhdone.local', stamp, 'END:VFREEBUSY');
   }
   lines.push('END:VCALENDAR', '');

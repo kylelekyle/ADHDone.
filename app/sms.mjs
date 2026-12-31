@@ -1,11 +1,14 @@
 // Outbound-only alerts. No reminder content or planner URL goes to the provider.
 import { billsBetween } from './public/bills.mjs';
+import { phoneEvents } from './public/planner.mjs';
 import { previousKey } from './upgrade.mjs';
 import { dateInZone, timeInZone } from './public/pay.mjs';
 
 const MAX_AGE_MS = 60 * 60 * 1000;
 const running = new WeakSet();
 const runningBills = new WeakSet();
+const runningPlanner = new WeakSet();
+const rememberDelivery = new WeakMap();
 const CONNECT_ERRORS = new Set([
   'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
 ]);
@@ -69,7 +72,12 @@ export async function processSms(db, { env = process.env, now, fetchImpl = fetch
       const item = claim.get(timestamp - MAX_AGE_MS, timestamp);
       if (!item) break;
       const status = await submit(env, fetchImpl);
-      finish.run(status, item.id, item.dueMs);
+      const {changes} = finish.run(status, item.id, item.dueMs);
+      if (changes && status === 'sent') {
+        // A NAS coming back online can send a reminder late. Give the user
+        // the whole follow-up interval after the provider actually accepted it.
+        rememberDelivery.get(db)?.run('follow/'+item.id,item.dueMs,now ?? Date.now());
+      }
       if (status === 'pending') break;
     }
   } finally {
@@ -85,6 +93,59 @@ export function initBillAlerts(db) {
     UNIQUE (billId, date)
   );
   UPDATE billAlerts SET status='failed' WHERE status='sending';`);
+}
+
+// A claim is identified by the occurrence, independent of the follow-up setting.
+// Snoozing creates a new due time. An edit or a restore that retains the same
+// occurrence cannot replay an already attempted or interrupted delivery.
+export function initPlannerAlerts(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS plannerAlerts (
+    id TEXT NOT NULL, dueMs INTEGER NOT NULL, firstSent INTEGER, status TEXT NOT NULL,
+    PRIMARY KEY (id, dueMs)
+  );
+  UPDATE plannerAlerts SET status='failed' WHERE status='sending';`);
+  rememberDelivery.set(db,db.prepare(`INSERT OR IGNORE INTO plannerAlerts (id,dueMs,firstSent,status)
+    VALUES (?,?,?,'pending')`));
+}
+
+export async function processPlannerAlerts(db, { env = process.env, now, fetchImpl = fetch } = {}) {
+  if (!smsConfigured(env) || runningPlanner.has(db)) return;
+  runningPlanner.add(db);
+  try {
+    const profile = db.prepare(`SELECT json_extract(value,'$.zone') AS zone,
+      json_extract(value,'$.planner') AS planner FROM profile WHERE id=1`);
+    const follow = db.prepare(`SELECT 'follow/'||r.id AS id, r.dueMs AS due FROM reminders r
+      LEFT JOIN plannerAlerts a ON a.id='follow/'||r.id AND a.dueMs=r.dueMs
+      WHERE r.sms=1 AND r.done=0 AND r.smsStatus='sent' AND r.dueMs BETWEEN ? AND ?
+        AND (a.status IS NULL OR a.status='pending') AND (a.firstSent IS NULL OR a.firstSent<=?)
+      ORDER BY r.dueMs,r.id LIMIT 1`);
+    const claim = db.prepare(`INSERT INTO plannerAlerts (id,dueMs,status) VALUES (?,?,'sending')
+      ON CONFLICT(id,dueMs) DO UPDATE SET status='sending' WHERE status='pending'
+      RETURNING id`);
+    const finish = db.prepare(`UPDATE plannerAlerts SET status=?
+      WHERE id=? AND dueMs=? AND status='sending'`);
+    for (let count=0; count<10; count++) {
+      // Re-read opt-ins and due times after each asynchronous request.
+      const timestamp = now ?? Date.now();
+      const {zone,planner} = profile.get();
+      if (!planner) return;
+      const settings = {zone:zone ?? 'Etc/GMT',planner:JSON.parse(planner)};
+      const due = settings.planner.events?.length ? phoneEvents(settings,timestamp) : [];
+      const minutes = settings.planner.follow;
+      if ([15,30,60].includes(minutes)) {
+        const cutoff = timestamp - minutes*60000;
+        const reminder = follow.get(cutoff-MAX_AGE_MS,cutoff,cutoff);
+        if (reminder) due.push(reminder);
+      }
+      const item = due.sort((a,b)=>a.due-b.due).find(row=>claim.get(row.id,row.due));
+      if (!item) return;
+      const status = await submit(env,fetchImpl);
+      finish.run(status,item.id,item.due);
+      if (status === 'pending') return;
+    }
+  } finally {
+    runningPlanner.delete(db);
+  }
 }
 
 export async function processBillAlerts(db, { env = process.env, now, fetchImpl = fetch } = {}) {

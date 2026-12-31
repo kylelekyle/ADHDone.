@@ -1,0 +1,84 @@
+.cal-bar,.cal-foot,.gap-mode,.cal-off,.cal-count,.cal-slots,.cal-weekday{display:flex;align-items:center;gap:10px}
+.cal-layout{display:grid;grid-template-columns:minmax(0,1.14fr) minmax(0,1fr);gap:20px;align-items:start}
+.cal-bar,.cal-off,.gap-mode{justify-content:space-between}
+.cal-bar{margin:0 0 14px}
+.cal-bar .datejump{font-size:18px;letter-spacing:-.5px}
+.cal-foot{flex-wrap:wrap;gap:4px 24px;margin:12px 2px}
+.cal-foot .link{font-size:14px;min-height:40px}
+.cal-week.card{padding:0;overflow:hidden}
+.cal-weekday{width:100%;text-align:left;gap:15px;padding:12px 17px;min-height:76px}
+.cal-weekday+.cal-weekday{border-top:1px solid var(--line)}
+.cal-weekday:hover{background:var(--hover)}
+.cal-weekday.picked{background:var(--mint)}
+.cal-weekday:focus-visible{outline-offset:-3px}
+.cal-weekday svg{color:var(--muted)}
+.cal-weekday .rowtext{display:grid;gap:3px}
+.cal-weekday .rowtext>*{white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.cal-weekday small,.cal-note,.cal-detail .cal-ready,.cal-off{font-size:13px}
+.cal-stamp{display:grid;text-align:center;flex:none;width:46px;padding:4px 0;border-radius:12px;line-height:1.25}
+.cal-stamp b{font-size:19px}
+.cal-stamp small{font-size:12px;margin-bottom:2px}
+.cal-stamp.is-today{background:var(--accent);color:var(--on-accent)}
+.cal-stamp.is-today small{color:inherit;font-weight:600}
+.cal-quick{display:none}
+.cal-weekday .cal-unknown{color:var(--muted);font-weight:400}
+.cal-early{color:var(--early)}.cal-late{color:var(--late)}.cal-night{color:var(--night)}.cal-holiday{color:var(--holiday)}.cal-ssp{color:var(--ssp)}
+.cal-month .day small{max-width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:11px;font-weight:600}
+.cal-month .selected small{color:#fff}
+.cal-month .day{gap:1px}
+.cal-detail .shift .secondary,.cal-detail .calbox{display:none}
+.cal-detail .row{min-width:0}
+.cal-detail strong,.cal-detail button,.cal-count span,#ready-list span{overflow-wrap:anywhere;min-width:0}
+.cal-note,.cal-detail .cal-ready{display:flex;justify-content:start;margin:0 0 9px}
+.cal-detail .cal-ready{min-height:36px}
+.cal-note{padding-bottom:4px}
+.cal-off{padding-top:12px;color:var(--muted);flex-wrap:wrap}
+.cal-count,.gap-mode,.cal-slots{background:var(--mint);padding:12px 16px;border-radius:14px;font-size:14px}
+.cal-count{width:100%;margin-top:12px;color:var(--accent);font-weight:600;text-align:left}
+.cal-count span{flex:1}
+.ready-current{color:var(--accent);background:var(--mint);padding-inline:8px;border-radius:10px}
+.gap-mode{margin-bottom:14px}
+.gap-mode select{width:112px;flex:none}
+.cal-slots{flex-wrap:wrap;gap:8px;margin:12px 0}
+.cal-slots b{width:100%}
+.event-time{border:0;padding:0;min-inline-size:0;margin:0}
+form[data-cal] .fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+form[data-cal] .checkline{align-self:center}
+form[data-cal] .event-warning{display:block;color:var(--warning)}
+form[data-cal] .event-warning:empty{display:none}
+.device-info{display:grid;gap:14px;overflow-wrap:anywhere}
+.device-info p{margin:10px 0}
+.device-info .link{text-align:left}
+.view-calendar header{margin-bottom:20px}
+@media(max-width:760px){
+ .cal-layout{display:block}
+ .cal-layout .cal-detail{display:none}
+ .view-calendar header{flex-wrap:wrap;gap:12px;margin-bottom:13px}
+ .cal-weekday{padding:10px 12px;gap:11px;min-height:69px}
+ .cal-weekday.picked{background:var(--surface)}
+ .cal-weekday .rowtext strong{font-size:14px}
+ .cal-bar .datejump{font-size:16px}
+ .cal-bar .actions{gap:2px;flex:none}
+ .cal-bar{gap:4px;margin-bottom:10px}
+ .cal-foot{gap:4px 17px}
+ .cal-month .monthgrid{gap:3px}
+ .cal-month .day small{font-size:10px}
+ .cal-month.card{padding:10px}
+ .cal-month .day{min-height:53px}
+ .cal-foot .link{font-size:13px}
+ dialog:has(.cal-detail){margin:auto auto 12px;max-height:88dvh}
+ .cal-tabs{width:100%}
+ .view-calendar header>div:first-child{width:100%}
+ .view-calendar h1{display:flex;align-items:center;justify-content:space-between}
+ .view-calendar .cal-quick{display:flex;background:var(--mint);color:var(--accent);width:36px;height:36px}
+ .cal-tabs .tab{flex:1;padding-inline:0}
+ .gap-mode{font-size:13px}
+ .gap-mode select{width:90px}
+ .menu#newactions{max-height:65dvh;overflow-y:auto}
+}
+@media(max-width:365px){
+ .cal-bar .datejump{font-size:14px}
+ .cal-bar .icon{width:32px}
+ .cal-month .day small{font-size:9px}
+ .cal-foot{gap:4px 12px}
+}

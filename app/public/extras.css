@@ -1,0 +1,19 @@
+.rotation-choices,.rotation-order{display:flex;gap:7px;flex-wrap:wrap;margin:13px 0}
+.rotation-choices .btn,.rotation-order .btn{font-size:13px;gap:6px;padding:6px 10px;min-height:38px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.rotation-choices .dot{background:var(--chip)}
+.rotation-order{padding:12px;border-radius:12px;background:var(--field);max-height:25vh;overflow:auto}
+.rotation-order small{color:var(--muted)}
+.rotation-review{max-height:38vh;overflow:auto;padding-right:8px;margin:14px 0}
+.rotation-review .payline{padding:9px 0;border-bottom:1px solid var(--line);text-align:right;overflow-wrap:anywhere}
+.rotation-review .payline span{flex:none}
+.rotation-review small{display:block}
+.overtime-period{padding:15px 0;border-top:1px solid var(--line);margin-top:14px}
+.overtime-period .payline,.rotation .payline{margin-top:8px;font-size:14px;flex-wrap:wrap}
+.annual-target{padding:13px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.annual-target .payline{flex-wrap:wrap;margin:0}
+.annual-target small{display:block;margin:3px 0}
+.annual-target .link{text-align:left;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.low-setting{margin-top:15px}
+.slip-check{background:var(--soft);padding:12px 14px;border-radius:12px;margin-top:15px;font-size:14px}
+.slip-check p{font-size:13px;margin-top:5px;overflow-wrap:anywhere}
+@media(max-width:390px){.rotation .fields{grid-template-columns:1fr}.rotation-review{max-height:30vh}}

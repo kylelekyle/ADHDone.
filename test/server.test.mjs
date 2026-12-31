@@ -120,6 +120,33 @@ async function planner(t, seed) {
   return { request, login, change, restart, database:join(directory, 'adhdone.sqlite') };
 }
 
+test('calendar subscription requires an explicit link, can be replaced or revoked and never grants planner access',async t=>{
+  const {login,request,change,restart}=await planner(t);
+  const session=await login();
+  const manage=async action=>(await request('/api/feed',{cookie:session.cookie,body:{action}})).data;
+  await request('/api/feed',{body:{action:'create'},status:401});
+  assert.equal((await manage('menu')).enabled,false);
+  const date=new Date().toISOString().slice(0,10);
+  await change(session,{type:'planner',action:'save',data:{date,start:'10:00',end:'11:00',title:'Coffee',location:'Private cafe',repeat:'weekly'}});
+  await change(session,{type:'save',collection:'reminders',data:reminder});
+  const {path}=await manage('create');
+  assert.match(path,/^\/calendar\/[a-f0-9]{64}\.ics$/);
+  assert.equal(JSON.stringify(session.state).includes(path),false);
+  assert.deepEqual(await manage('menu'),{enabled:true});
+  await request('/api/state',{status:401});
+  const {data}=await request(path);
+  assert.match(data,/SUMMARY:Coffee/);
+  assert.doesNotMatch(data,/Private cafe|Return keys/);
+  const second=await manage('create');
+  await request(path,{status:404});
+  await restart();
+  await request(second.path);
+  const again=await login();
+  assert.equal(again.state.settings.planner.events[0].title,'Coffee');
+  await request('/api/feed',{cookie:again.cookie,body:{action:'revoke'}});
+  await request(second.path,{status:404});
+});
+
 test('changing just pay dates preserves the rota, profile and dates through a restart', async t => {
   const { login, restart, change } = await planner(t);
   const session = await login();

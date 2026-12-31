@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101718">
+  <title>Saved days · ADHDone.</title>
+  <link rel="stylesheet" href="/offline.css">
+  <script type="module" src="/offline.mjs?viewer"></script>
+</head>
+<body data-offline-viewer>
+  <main>
+    <header><b>ADHDone.</b><a href="/">Open live planner</a></header>
+    <div class="row"><h1>Saved days</h1><button id="lock" hidden>Lock</button></div>
+    <p id="message" role="status">Checking this device…</p>
+    <form id="unlock" autocomplete="off" hidden>
+      <label for="phrase">Offline passphrase</label>
+      <input id="phrase" type="password" required autocomplete="off" maxlength="256">
+      <button id="submit" type="submit">Unlock copy</button>
+    </form>
+    <div id="days"></div>
+    <button id="remove" hidden>Delete offline copy</button>
+    <noscript>Enable JavaScript to open your saved days.</noscript>
+  </main>
+</body>
+</html>

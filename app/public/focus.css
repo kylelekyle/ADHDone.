@@ -44,6 +44,29 @@
 .focus-step:hover {background:var(--hover)}
 .focus-step.complete span+span {text-decoration:line-through;color:var(--muted)}
 .focus-lines {margin-top:16px}
+.focus-due-link,.focus-energy {margin-top:12px;min-height:34px;font-size:14px}
+#focus-due {margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+#focus-due h3 {font-size:14px;color:var(--muted);margin:0 0 4px;font-weight:600}
+.focus-levels {display:grid;gap:8px;margin-top:18px}
+.focus-levels .btn {min-height:44px}
+.focus-when {display:block;color:var(--muted);font-size:13px;font-weight:400;margin-top:3px}
+.focus-three .row {gap:7px}
+.focus-defer {font-size:13px;min-height:38px;flex:none}
+.focus-page .focus-three .row>.icon {width:34px;min-width:34px}
+.focus-plan {margin-top:16px}
+.focus-plan .fields {grid-template-columns:repeat(2,minmax(0,1fr))}
+.focus-plan .hint:empty {display:none}
+.focus-plan .field input {font-size:16px;min-width:0}
+.focus-quick {display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.focus-quick button {min-height:38px;font-size:14px}
+.focus-quick .btn {padding-inline:10px}
+[data-focus="task"] .checkline:has(input:disabled) {color:var(--muted)}
+@media(max-width:420px) {
+  .focus-quick {gap:6px}
+  .focus-quick .btn {font-size:13px;flex:1 0 auto;padding-inline:7px}
+  .focus-quick .link {min-height:32px}
+  .focus-plan .field input {padding-inline:6px}
+}
 .focus-lines textarea {display:block;width:100%;border-radius:10px;padding:10px 12px;resize:vertical;border:1px solid var(--control-line);font:inherit;font-size:16px;font-weight:400;line-height:1.6;background:var(--field);color:var(--ink)}
 #focus-timer p {font-size:13px;text-align:center;text-wrap:balance}
 #focus-timer h2 {display:flex;gap:9px;align-items:center}
