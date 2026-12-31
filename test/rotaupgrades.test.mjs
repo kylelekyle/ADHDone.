@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { changeState, freshState, listPresets, finances } from '../app/public/model.mjs';
-import { automaticAlert, previousWeekDraft, rotaProgress, leaveYear } from '../app/public/rota.mjs';
+import { automaticAlert, clearedWeekDraft, previousWeekDraft, rotaProgress, leaveYear } from '../app/public/rota.mjs';
 import { calculateShift } from '../app/public/pay.mjs';
 import { shiftsCsv } from '../app/exports.mjs';
 
@@ -13,6 +13,27 @@ const save = (state, data, id, time) => apply(state,{collection:'shifts',type:'s
 const week = (state, start, entries) => apply(state,{type:'week',data:{start,entries}});
 const work = (date, extra={}) => ({title:'Shop', kind:'work', date, start:'09:00', end:'17:00', rateCents:1200, breakMinutes:30,...extra});
 const holiday = date => ({title:'Away',kind:'holiday',date,leaveCents:5000});
+
+test('clear week previews single shifts, days off and drafts, preserving split days and nearby weeks',()=>{
+  const start='2026-03-02', split='2026-03-03', off='2026-03-04';
+  let state=save(freshState(),work(start,{alertMinutes:30}));
+  state=save(state,work(split,{end:'12:00'}));
+  state=save(state,work(split,{start:'14:00'}));
+  state=week(state,start,[{date:off,off:true},holiday('2026-03-05')]);
+  state=save(state,work('2026-03-09'));
+  const draft={'2026-03-07':work('2026-03-07')};
+  const {entries,count,skipped}=clearedWeekDraft(state,start,draft);
+  assert.equal(count,4);
+  assert.deepEqual(skipped,[split]);
+  assert.deepEqual(Object.keys(entries),[start,off,'2026-03-05']);
+  assert.equal(state.shifts.length,5);
+  assert.equal(state.reminders.length,1);
+  assert.equal(clearedWeekDraft(state,start,entries).count,0);
+  const saved=week(state,start,Object.values(entries));
+  assert.deepEqual(saved.shifts.map(s=>s.date),[split,split,'2026-03-09']);
+  assert.deepEqual(saved.settings.offDates,[]);
+  assert.deepEqual(saved.reminders,[]);
+});
 
 test('enhanced pay covers a whole shift or paid time over the threshold and feeds the holiday sample',()=>{
   let state = save(freshState(),work('2026-03-02',{ratePercent:150,premiumAfter:300}));

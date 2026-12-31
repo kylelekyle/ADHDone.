@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { plannerFile, previousKey } from './upgrade.mjs';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { changeState, repriceHolidays, defaults, collections } from './public/model.mjs';
@@ -10,16 +10,16 @@ import { extendReminders } from './public/repeats.mjs';
 import { dateInZone } from './public/pay.mjs';
 import { calendarIcs, shiftsCsv } from './exports.mjs';
 
-const password = process.env.DAYMARK_PASSWORD;
+const password = process.env.ADHDONE_PASSWORD ?? process.env[previousKey];
 if (!password || password.trim().length < 12 || password.length > 256) {
-  throw Error('Set DAYMARK_PASSWORD in planner.env to a private password of 12–256 characters and redeploy the project.');
+  throw Error('Set ADHDONE_PASSWORD in planner.env to a private password of 12–256 characters and redeploy the project.');
 }
 const port = Number(process.env.PORT || 8080);
 const host = process.env.HOST || '127.0.0.1';
 const cookieFlags = 'Path=/; HttpOnly; SameSite=Strict' + (process.env.SECURE_COOKIE === 'true' ? '; Secure' : '');
 const dir = process.env.DATA_DIR || './data';
 mkdirSync(dir, {recursive:true, mode:0o700});
-const db = new DatabaseSync(join(dir, 'daymark.sqlite'));
+const db = new DatabaseSync(plannerFile(dir));
 db.exec(`
   PRAGMA journal_mode=WAL;
   PRAGMA busy_timeout=5000;
@@ -43,6 +43,10 @@ if (!db.prepare('PRAGMA table_info(bills)').all().some(c => c.name === 'directDe
   db.exec('ALTER TABLE bills ADD COLUMN directDebit INTEGER NOT NULL DEFAULT 0 CHECK(directDebit IN (0,1))');
 }
 const shiftColumns = db.prepare('PRAGMA table_info(shifts)').all().map(c=>c.name);
+const billColumns = db.prepare('PRAGMA table_info(bills)').all().map(c=>c.name);
+if(!billColumns.includes('variable')) db.exec('ALTER TABLE bills ADD COLUMN variable INTEGER NOT NULL DEFAULT 0');
+if(!billColumns.includes('category')) db.exec("ALTER TABLE bills ADD COLUMN category TEXT NOT NULL DEFAULT 'Other'");
+if(!db.prepare('PRAGMA table_info(expenses)').all().some(c=>c.name==='createdMs')) db.exec('ALTER TABLE expenses ADD COLUMN createdMs INTEGER');
 if(!shiftColumns.includes('ratePercent')) db.exec('ALTER TABLE shifts ADD COLUMN ratePercent INTEGER');
 if(!shiftColumns.includes('premiumAfter')) db.exec('ALTER TABLE shifts ADD COLUMN premiumAfter INTEGER');
 if(!db.prepare('PRAGMA table_info(expenses)').all().some(c=>c.name==='category')) db.exec("ALTER TABLE expenses ADD COLUMN category TEXT NOT NULL DEFAULT 'Other'");
@@ -75,6 +79,7 @@ function loadRecords() {
   const {value, revision} = db.prepare('SELECT * FROM profile WHERE id=1').get();
   const state = {settings:{...defaults, ...JSON.parse(value)}, revision, push:smsConfigured()};
   for (const name of collections) state[name] = tables[name].list.all();
+  for (const e of state.expenses) if(e.createdMs==null) delete e.createdMs;
   for (const s of state.shifts) {
     if (s.ratePercent==null) delete s.ratePercent;
     if (s.premiumAfter==null) delete s.premiumAfter;
@@ -98,7 +103,7 @@ function write(command, extendOnly=false) {
     if(!extendOnly && command.revision !== before.revision) throw new HttpError(409,'Your planner changed on another device. Refresh and try again.');
     const after = extendOnly ? extendReminders(before,randomUUID) : changeState(before, command, randomUUID);
     if (extendOnly && after===before) { db.exec('COMMIT'); return; }
-    if (command.type === 'bill' && command.action === 'edit') {
+    if ((command.type === 'bill' && command.action === 'edit') || (command.type==='expense' && command.action==='editBill')) {
       // A split gives earlier occurrences their own schedule ID. Carry over
       // delivery history so a change during the alert window can't resend.
       const known = new Set(before.bills.map(b => b.id));
@@ -136,12 +141,12 @@ const hash = input => createHash('sha256').update(input).digest();
 const staticFiles = new Map();
 for (const name of ['index.html','app.mjs','model.mjs','holiday.mjs','bills.mjs','tax.mjs','pay.mjs','style.css','dark.css','hills.svg','mark.svg',
   'repeats.mjs','focus.mjs','focus-ui.mjs','focus.css','budget.mjs','finance-ui.mjs','finance.css','rota.mjs','rota.css',
-  'tools.mjs','tools.css','planner.webmanifest','apple-touch-icon.png']) {
+  'tools.mjs','tools.css','expense.mjs','expense-ui.mjs','expense.css','limits-ui.mjs','planner.webmanifest','apple-touch-icon.png']) {
   const type = ({html:'text/html',css:'text/css',mjs:'text/javascript',svg:'image/svg+xml',webmanifest:'application/manifest+json',png:'image/png'})[name.split('.').pop()];
   staticFiles.set(name==='index.html'?'/':'/'+name, {body:readFileSync(new URL('./public/'+name, import.meta.url)),type});
 }
 async function body(req) {
-  if (req.headers['x-daymark'] !== '1' || req.headers['content-type']?.split(';')[0] !== 'application/json' ||
+  if (req.headers['x-adhdone'] !== '1' || req.headers['content-type']?.split(';')[0] !== 'application/json' ||
       (req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site']))) {
     throw new HttpError(403,'Use the planner to make changes.');
   }
@@ -174,7 +179,7 @@ const app = createServer(async (req,res)=>{
       const {body:contents,type}=staticFiles.get(path);
       return send(200,contents,type);
     }
-    const token = req.headers.cookie?.match(/(?:^|;\s*)daymark=([0-9a-f]{64})(?:;|$)/)?.[1];
+    const token = req.headers.cookie?.match(/(?:^|;\s*)adhdone=([0-9a-f]{64})(?:;|$)/)?.[1];
     if(req.method==='POST' && path==='/api/login'){
       const input=await body(req);
       const ip=req.socket.remoteAddress;
@@ -191,7 +196,7 @@ const app = createServer(async (req,res)=>{
       sessions.delete(token);
       if(sessions.size>=100) sessions.delete(sessions.keys().next().value);
       sessions.set(sid,now+seconds*1000);
-      res.setHeader('Set-Cookie','daymark='+sid+'; Max-Age='+seconds+'; '+cookieFlags);
+      res.setHeader('Set-Cookie','adhdone='+sid+'; Max-Age='+seconds+'; '+cookieFlags);
       return send(200,readState());
     }
     if(!(sessions.get(token)>Date.now())) throw new HttpError(401,'Sign in to your planner.');
@@ -227,7 +232,7 @@ const app = createServer(async (req,res)=>{
     if(req.method==='POST' && path==='/api/logout') {
       await body(req);
       sessions.delete(token);
-      res.setHeader('Set-Cookie','daymark=; Max-Age=0; '+cookieFlags);
+      res.setHeader('Set-Cookie','adhdone=; Max-Age=0; '+cookieFlags);
       return send(200,{ok:true});
     }
     if(req.method==='POST' && path==='/api/change') {

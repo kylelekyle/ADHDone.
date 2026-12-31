@@ -1,4 +1,44 @@
-.cash-budget{margin-block:16px}
+.view-money header{margin-bottom:16px}
+.budget-tabs .tab{padding-inline:20px}
+.budget-period,.range-picker,.budget-controls,.budget-line{display:flex;align-items:center}
+.budget-period,.budget-controls,.budget-line{justify-content:space-between;gap:10px}
+.budget-period{display:block;min-width:0}
+.range-picker{gap:6px;margin-inline:-8px}
+.range-picker h1{font-size:clamp(21px,2.8vw,30px);letter-spacing:-.8px}
+.range-picker .icon{color:var(--muted)}
+.budget-period small,.budget-period>.link{font-size:13px;display:block;margin:2px 0 0 36px;min-height:19px}
+.budget-summary{padding:clamp(19px,3vw,30px);background:linear-gradient(108deg,var(--soft),var(--surface) 70%)}
+.budget-hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:7%;align-items:center}
+.budget-math{min-width:0}
+.budget-line{min-height:37px;width:100%;padding-block:5px;text-align:left;font-size:14px}
+.budget-line+.budget-line{border-top:1px solid var(--line)}
+.budget-line span{color:var(--muted)}
+.budget-line span svg{margin-left:2px;vertical-align:-2px}
+.budget-line strong{text-align:right;overflow-wrap:anywhere;min-width:0}
+.budget-line:hover span{color:var(--accent)}
+.budget-summary .cash-figure .total{font-size:clamp(34px,4.6vw,46px);letter-spacing:-1.5px;line-height:1.22;margin:7px 0}
+.budget-controls{margin-top:20px;flex-wrap:wrap}
+.budget-controls .primary{min-width:185px}
+.budget-controls>.link{color:var(--muted)}
+.budget-lists{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:17px;align-items:start}
+.budget-lists .cardtop{margin-bottom:5px}
+.budget-lists .row{font-size:14px}
+.budget-lists .row:hover strong{color:var(--accent)}
+.budget-lists .category-link{margin-top:6px}
+.budget-empty{font-size:14px;color:var(--muted);padding:14px 0}
+.bill-section h3{margin:25px 0 2px;font-size:14px;color:var(--muted)}
+.subscription-list,.history-card{margin-top:16px}
+.subscription-list .cash-fold{margin:0;padding-top:0;border:0}
+.subscription-list .cash-fold>summary{padding:0}
+.subscription-list .cash-fold[open]>summary{padding-bottom:12px}
+.target-line{margin-block:16px}
+.target-line details{border:0;margin:3px 0;padding:0}
+.target-line small{display:block;margin-top:4px}
+:is(.target-line,.cash-figure) progress{width:100%;display:block;height:7px;border-radius:8px;background:var(--control-line);border:0;overflow:hidden;appearance:none;accent-color:var(--accent)}
+:is(.target-line,.cash-figure) progress::-webkit-progress-bar{background:var(--control-line)}
+:is(.target-line,.cash-figure) progress::-webkit-progress-value{background:var(--accent);border-radius:8px}
+:is(.target-line,.cash-figure) progress::-moz-progress-bar{background:var(--accent)}
+.cash-figure progress{margin-top:18px}
 .cash-head,.cash-tools,.cash-lines small,.cash-warning{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .cash-head,.cash-tools{justify-content:space-between}
 .cash-figure{min-width:0;overflow-wrap:anywhere}
@@ -12,16 +52,6 @@
 .cash-warning:hover{text-decoration:underline}
 .cash-budget .rangeline{margin:0;flex-wrap:wrap;gap:8px}
 .cash-budget .rangeline h2{font-size:16px}
-.cash-overview{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px;
-  padding:18px 19px;background:var(--soft);border-radius:15px;align-items:center}
-.cash-overview .actions{justify-content:flex-start;margin-top:15px}
-.cash-overview .btn{min-height:36px}
-.cash-lines{min-width:0;overflow-wrap:anywhere}
-.cash-lines .payline{margin:0;padding:8px 0}
-.cash-lines .payline+.payline{border-top:1px solid var(--control-line)}
-.cash-lines .link{color:var(--accent)}
-.cash-budget .link,.cash-budget .btn,.cash-form .btn{white-space:normal;overflow-wrap:anywhere}
-.cash-budget .link{text-align:left}
 .cash-tools{margin:8px 0}
 .cash-tools p{font-size:14px}
 .cash-budget .cash-fold,.cash-budget .cash-category{margin:0;padding:0}
@@ -49,16 +79,27 @@
 .cash-form .dialogfoot{flex-wrap:wrap}
 .cash-form strong,.cash-form .payline,.cash-budget .payline{overflow-wrap:anywhere}
 @media(max-width:690px){
-  .cash-overview{grid-template-columns:minmax(0,1fr);gap:8px;padding:14px}
-  .cash-budget .rangeline{gap:6px}
-  .cash-budget .rangeline h2{font-size:15px}
-  .cash-budget .rangeline .icon{width:34px}
-  .cash-budget .btn{font-size:13px;padding:8px 11px}
-  .cash-pot .cash-tools small{margin-left:0}
+  .view-money header{align-items:stretch;flex-direction:column;gap:12px;margin-bottom:14px}
+  .budget-tabs .tab{flex:1;min-height:38px}
+  .view-money .budget-period{display:flex;margin:0}
+  .view-money .budget-period small,.view-money .budget-period>.link{margin:0;min-height:0;text-align:right}
+  .view-money .range-picker h1{font-size:19px;letter-spacing:-.4px}
+  .budget-hero,.budget-lists{grid-template-columns:minmax(0,1fr);gap:14px}
+  .budget-period{margin-bottom:10px}
+  .budget-period .range-picker{gap:0}
+  .budget-period small{font-size:12px}
+  .budget-controls{margin-top:14px;gap:6px}
+  .budget-controls .primary{flex:1;min-width:0}
+  .budget-controls>.link{padding-inline:7px}
+  .budget-lists{margin-top:14px}
+  .budget-math .budget-line{min-height:36px}
+  .budget-tabs .tab{padding-inline:14px}
+  .budget-summary .cash-figure .total{margin-block:3px}
+  .cash-figure progress{margin-top:12px}
   .cash-form input,.cash-form select{padding-inline:8px}
 }
 @media(max-width:410px){
   .cash-fold>summary small{float:none;display:block;margin:2px 0 0 16px}
   .cash-form .field:has(input[type=date]){grid-column:1/-1}
-  .cash-overview .actions{gap:5px}
+  .budget-controls>.link{font-size:12px}
 }

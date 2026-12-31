@@ -42,7 +42,7 @@ export function calendarIcs({ shifts, reminders, settings }, now = Date.now()) {
     const title = leave && record.title !== leave ? leave + ' – ' + record.title : record.title;
     lines.push(
       'BEGIN:VEVENT',
-      'UID:' + kind + '-' + calendarText(record.id) + '@daymark.local',
+      'UID:' + kind + '-' + calendarText(record.id) + '@adhdone.local',
       stamp,
       'DTSTART' + instant(start),
       'DTEND' + instant(end),
@@ -63,7 +63,7 @@ export function calendarIcs({ shifts, reminders, settings }, now = Date.now()) {
   }
   // An empty calendar still needs a component. Avoid inventing an event.
   if (!shifts.length && reminders.every(r => r.done)) {
-    lines.push('BEGIN:VFREEBUSY', 'UID:empty-' + now + '@daymark.local', stamp, 'END:VFREEBUSY');
+    lines.push('BEGIN:VFREEBUSY', 'UID:empty-' + now + '@adhdone.local', stamp, 'END:VFREEBUSY');
   }
   lines.push('END:VCALENDAR', '');
   return lines.map(fold).join(crlf);

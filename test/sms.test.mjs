@@ -4,7 +4,7 @@ import test from 'node:test';
 import { initBillAlerts, processBillAlerts, processSms, smsConfigured, testNotification } from '../app/sms.mjs';
 
 const env = {
-  DAYMARK_PASSWORD: 'fake-planner-password-for-tests-only',
+  ADHDONE_PASSWORD: 'fake-planner-password-for-tests-only',
   NTFY_TOPIC: 'abcDEF_-'.repeat(4),
 };
 const now = Date.UTC(2026, 4, 3, 10, 45);
@@ -47,7 +47,7 @@ test('the home edition accepts 32–64 allowed characters with at least eight di
     assert.equal(smsConfigured({ ...env, NTFY_TOPIC: valid }), true);
   }
   for (const invalid of [undefined, null, 123, '', topic.slice(1), topic.repeat(2) + '0',
-    'abcdefg'.repeat(5), env.DAYMARK_PASSWORD, topic + ' ', topic + '\n', topic + '/publish',
+    'abcdefg'.repeat(5), env.ADHDONE_PASSWORD, topic + ' ', topic + '\n', topic + '/publish',
     'https://ntfy.sh/' + topic, topic + '?x', topic + ',all', topic + '#', topic + '💬']) {
     assert.equal(smsConfigured({ ...env, NTFY_TOPIC: invalid }), false);
   }

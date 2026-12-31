@@ -3,7 +3,7 @@ import { estimatePay, payPeriodForMonth, periodFor } from './tax.mjs';
 import { billsBetween, changeBill, nextBillDate } from './bills.mjs';
 import { finances, fundsNextMonth, spendingBetween } from './model.mjs';
 
-export const expenseCategories = ['Groceries','Takeaways','Transport','Shopping','Home','Health','Leisure','Subscriptions','Other'];
+export const expenseCategories = ['Groceries','Takeaways','Transport','Shopping','Home','Health','Leisure','Entertainment','Rent','Utilities','Insurance','Subscriptions','Other'];
 export const warningDays = [0, 1, 3, 7, 14, 30];
 const calendar = {cycle:'monthly', monthStart:1};
 const dayCount = (first, next) => (Date.parse(next) - Date.parse(first)) / 86_400_000;
@@ -12,8 +12,8 @@ const payDay = period => period.payDate ?? period.last;
 const isInside = (date, first, last) => date >= first && date <= last;
 
 export function financeData(state) {
-  const {pots = [], transfers = [], payslips = [], subscriptions = []} = state.settings.finance ?? {};
-  return {pots, transfers, payslips, subscriptions};
+  return {pots:[], transfers:[], payslips:[], subscriptions:[], targets:[], openings:[], rollovers:[],
+    ...state.settings.finance};
 }
 
 // The work being paid for may have ended weeks ago. Resolve the most recent
@@ -29,19 +29,53 @@ export function fundingPeriod(settings, date, offset = 0) {
 // Purchases and contributions belong to [payday, next payday). When payday
 // is explicitly "Last day", reserve *all* next month's recurring payments,
 // including a bill collected on that next payday. Never subtract it twice.
-export function fundedBudget(state, pay, now = Date.now()) {
+function budgetEntries(state, pay, now, records) {
   const first = payDay(pay);
   const nextPayDate = pay.nextPayDate ?? fundingPeriod(state.settings, first).nextPayDate;
   const last = addDays(nextPayDate, -1);
   const window = fundsNextMonth(state.settings) ? periodFor(first, calendar, 1) : {first,last};
   const billFirst = window.first, billLast = window.last;
   const spending = spendingBetween(state, first, last, {billFirst, billLast, now});
-  const {payslips, transfers} = financeData(state);
+  const {payslips, transfers, openings} = records;
   const actual = payslips.find(s => s.date === first) ?? null;
   const savedCents = sum(transfers.filter(t => isInside(t.date,first,last)), 'amount');
   const incomeCents = actual?.netCents ?? pay.netCents;
-  const leftCents = incomeCents - spending.committed - savedCents;
-  return {...spending, first, last, nextPayDate, billFirst, billLast, savedCents, actual, incomeCents, leftCents};
+  const openingCents = openings.find(o=>o.date===first)?.amount ?? null;
+  return {...spending, first, last, nextPayDate, billFirst, billLast, savedCents, actual, incomeCents, openingCents};
+}
+
+// Settings are effective from the selected payday. Changes made this month
+// leave earlier budgets alone. An explicit opening amount applies once only.
+function latest(rows, date) {
+  return rows.reduce((last,row) => row.date <= date && (!last || last.date < row.date) ? row : last, null);
+}
+
+function carryInto(state, date, now, records) {
+  if (!records.rollovers.length) return 0;
+  // Walk only the active run of rollover budgets. Recompute from the entries
+  // so a corrected bill, skipped payment or backdated purchase is counted once.
+  const changes = [];
+  for (;;) {
+    const period = fundingPeriod(state.settings, date, -1);
+    if (!latest(records.rollovers, period.payDate)?.enabled) break;
+    const pay = finances(state, period.first);
+    const past = budgetEntries(state, {...pay,...period}, now, records);
+    changes.push((past.openingCents ?? past.incomeCents) - past.committed - past.savedCents);
+    if (past.openingCents !== null) break;
+    date = period.payDate;
+  }
+  // A shortfall uses any available carry, but debt never rolls over.
+  return changes.reduceRight((amount,change) => Math.max(0,amount + change),0);
+}
+
+export function fundedBudget(state, pay, now = Date.now()) {
+  const records = financeData(state);
+  const entries = budgetEntries(state, pay, now, records);
+  const rollover = latest(records.rollovers, entries.first)?.enabled ?? false;
+  const carryCents = entries.openingCents === null ? carryInto(state,entries.first,now,records) : 0;
+  const availableCents = entries.openingCents ?? entries.incomeCents + carryCents;
+  const leftCents = availableCents - entries.committed - entries.savedCents;
+  return {...entries, rollover, carryCents, availableCents, leftCents};
 }
 
 export function spendingPlan(state, today, offset = 0, now = Date.now()) {
@@ -57,9 +91,16 @@ export function spendingPlan(state, today, offset = 0, now = Date.now()) {
     if (!categories.has(category)) categories.set(category, []);
     categories.get(category).push(item);
   }
-  const breakdown = [...categories].map(([category, items]) => ({
-    category, amount:sum(items, 'amount'), items:items.sort((a,b) => b.date.localeCompare(a.date)),
-  })).sort((a,b) => b.amount - a.amount);
+  // Limits guide purchases. They don't reserve money or deduct bills again.
+  const {targets} = financeData(state);
+  const breakdown = expenseCategories.flatMap(category => {
+    const items = categories.get(category) ?? [];
+    const limitCents = latest(targets.filter(t=>t.category===category),plan.first)?.amount ?? null;
+    if (!items.length && limitCents===null) return [];
+    const amount = sum(items,'amount');
+    return [{category, amount, limitCents, remainingCents:limitCents===null?null:limitCents-amount,
+      items:items.sort((a,b) => b.date.localeCompare(a.date))}];
+  }).sort((a,b) => b.amount - a.amount);
   return {...plan, pay, days, dailyCents, breakdown};
 }
 
@@ -123,8 +164,11 @@ export function subscriptionSummary(state, today, now = Date.now()) {
   const tracked = new Map(financeData(state).subscriptions.map(s => [s.billId, s]));
   for (const bill of state.bills ?? []) {
     const tag = tracked.get(bill.id);
-    if (!tag || !nextBillDate(bill, today)) continue;
-    const charges = billsBetween({...state, bills:[bill]}, first, last, now).filter(b => b.status !== 'skipped');
+    if (!tag || !nextBillDate(bill, first)) continue;
+    const schedules = tag.history?.length
+      ? state.bills.filter(b=>b.id===bill.id || (tag.history.includes(b.id) && !tracked.has(b.id))) : [bill];
+    const charges = billsBetween({...state, bills:schedules}, first, last, now).filter(b => b.status !== 'skipped');
+    if (!charges.length && !nextBillDate(bill,today)) continue;
     let next = charges.find(b => b.status === 'due' && b.date >= today);
     // A yearly plan already paid this month can renew beyond the forecast.
     if (!next) {
@@ -189,7 +233,25 @@ export function changeFinance(state, command, makeId, now = Date.now()) {
     }
     if (row) f[key] = [...f[key], {...row, id:id || makeId()}];
   };
-  if (action === 'slip') {
+  if (action === 'budget' || action === 'category') {
+    const {date} = data;
+    check(addDays(date,0)>='2000-01-01' && date<='2099-12-31' && fundingPeriod(state.settings,date).payDate===date,
+      'Select a scheduled payday and try again.');
+    if (action === 'budget') {
+      const {openingCents,rollover} = data;
+      check(typeof rollover === 'boolean','Choose whether to roll over money left over.');
+      f.openings = f.openings.filter(o=>o.date!==date);
+      if (openingCents !== null) f.openings.push({date,amount:pounds(openingCents)});
+      if ((latest(f.rollovers,date)?.enabled ?? false)!==rollover) {
+        f.rollovers = [...f.rollovers.filter(r=>r.date!==date), {date,enabled:rollover}];
+      }
+    } else {
+      const {category,limitCents} = data;
+      check(expenseCategories.includes(category),'Choose a spending category.');
+      const amount = limitCents === null ? null : pounds(limitCents,1);
+      f.targets = [...f.targets.filter(t=>t.date!==date || t.category!==category), {date,category,amount}];
+    }
+  } else if (action === 'slip') {
     const date = dateThrough(data.date, today);
     check(fundingPeriod(state.settings,date).payDate === date, 'Choose a scheduled payday for this payslip.');
     check(!f.payslips.some(p => p.id !== id && p.date === date), 'A payslip already exists for this date. Edit it in Earnings.');
@@ -232,8 +294,10 @@ export function changeFinance(state, command, makeId, now = Date.now()) {
       billId = state.bills.at(-1).id;
     }
     const bill = find(state.bills,billId);
+    check(bill.frequency!=='once','Choose a recurring bill for a subscription.');
     check(nextBillDate(bill,today), 'Choose a bill with a current or future payment.');
-    f.subscriptions = [...f.subscriptions.filter(t => t.billId !== billId), {billId,days:data.days}];
+    const tag = f.subscriptions.find(t => t.billId === billId);
+    f.subscriptions = [...f.subscriptions.filter(t => t.billId !== billId), {...tag,billId,days:data.days}];
   } else if (action === 'untrack') {
     check(f.subscriptions.some(t => t.billId === id), 'Choose a tracked subscription.');
     f.subscriptions = f.subscriptions.filter(t => t.billId !== id);

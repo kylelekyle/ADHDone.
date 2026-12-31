@@ -1,5 +1,18 @@
-.today-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
-.today-stack>.btn{align-self:flex-start}
+.daily-overview{display:grid;grid-template-columns:minmax(0,1.13fr) minmax(0,1fr);gap:16px;margin-top:16px}
+.daily-overview .remcard{grid-column:1/-1}
+.settings-menu,.settings-pane{max-width:650px;margin-inline:auto}
+.view-settings>header{max-width:650px;margin-inline:auto}
+.settings-menu .card{padding-block:4px}
+.settings-menu>.btn{margin-top:18px}
+.settings-pane>.link{margin-bottom:10px}
+.preference-row{display:flex;min-height:60px;width:100%;align-items:center;gap:15px;font-weight:560}
+.preference-row+.preference-row{border-top:1px solid var(--line)}
+.preference-row span{flex:1;text-align:left}
+.preference-row svg{color:var(--accent)}
+.preference-row svg:last-child{color:var(--muted)}
+.preference-row:hover{color:var(--accent)}
+.settings-pane .settings{display:block}
+.settings-pane .settings .card{width:100%;max-width:none}
 .review-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-radius:14px;background:var(--mint);padding:14px 9px;margin:18px 0;gap:7px;color:var(--accent)}
 .review-totals div{text-align:center;font-weight:680;overflow-wrap:anywhere}
 .review-totals small{display:block;font-weight:500;font-size:12px}
@@ -16,10 +29,7 @@
   nav .navitem{padding-inline:8px}
 }
 @media(max-width:755px){
-  .today-stack{display:contents}
-  .today-stack:first-child>:first-child{order:-2}
-  .today-stack .cash-today{order:-1}
-  .today-stack>.btn{order:1;justify-self:start}
+  .daily-overview{grid-template-columns:1fr;gap:13px}
 }
 @media(max-width:730px){
   .topbar{display:grid;grid-template-columns:1fr auto;padding-block:10px}

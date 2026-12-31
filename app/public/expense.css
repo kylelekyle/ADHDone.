@@ -1,0 +1,35 @@
+#notice:has([data-act^="expense:undo"]){display:flex;align-items:center;gap:14px;padding-block:4px}
+#notice [data-act^="expense:undo"]{pointer-events:auto;min-height:44px;padding-inline:4px;font-weight:700}
+form[data-expense] fieldset{min-width:0;margin:0;border:0;padding:0}
+form[data-expense] .entry-amount input{font-weight:650;font-size:24px;height:52px;color:var(--accent);appearance:textfield}
+form[data-expense] .entry-amount input::-webkit-inner-spin-button{appearance:none}
+form[data-expense] .fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+form[data-expense] .field :is(select,input[type=date]){padding-inline:9px}
+form[data-expense] .checkline{margin-top:9px;min-height:32px}
+form[data-expense] .checkline input{flex-shrink:0}
+form[data-expense] .bill-fields{margin-top:12px}
+form[data-expense] .expense-dates{font-size:13px;color:var(--muted);margin-top:5px}
+form[data-expense] .expense-dates:empty{display:none}
+form[data-expense] .expense-warning{padding:6px 0 0 28px}
+form[data-expense] .entry-end,form[data-expense] details .fields{margin-top:11px}
+form[data-expense] .hint{margin:6px 0 12px}
+form[data-expense] .checkline+.hint{margin:0 0 4px 28px}
+form[data-expense] details{margin-top:12px}
+form[data-expense] .dialogfoot{margin-top:15px}
+form[data-expense] .dialogfoot button{min-height:44px}
+form[data-expense] .dialogfoot .btn.primary{min-width:min(140px,42vw)}
+form[data-expense] .dialogfoot .btn.plain{padding-inline:8px}
+@media(max-width:505px){
+  dialog:has(form[data-expense]){padding-block:17px 0}
+  form[data-expense] .fields{gap:10px}
+  form[data-expense] .checkline{min-height:37px;margin-top:4px}
+  form[data-expense] input:not([type=checkbox]),form[data-expense] select{height:44px}
+  form[data-expense] .field :is(select,input[type=date]){padding-inline:6px}
+  form[data-expense] .dialogfoot{position:sticky;bottom:0;padding:11px 0 max(12px,env(safe-area-inset-bottom));background:var(--surface);border-top:1px solid var(--line)}
+}
+@media(max-width:374px){
+  form[data-expense] .fields{grid-template-columns:minmax(0,1fr);gap:9px}
+  form[data-expense] .dialogfoot{gap:4px}
+  form[data-expense] .dialogfoot .btn.primary{min-width:unset}
+  form[data-expense] .dialogfoot .btn{padding-inline:8px}
+}

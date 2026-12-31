@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, renameSync, rmdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { billsBetween } from '../app/public/bills.mjs';
 import { listPresets } from '../app/public/model.mjs';
+import { previousKey } from '../app/upgrade.mjs';
 
 const script = fileURLToPath(new URL('../app/server.mjs', import.meta.url));
 const shift = {
@@ -24,7 +25,7 @@ const expense = { title: 'Train ticket', date: '2026-07-10', amount: 740 };
 // Start the actual server on an ephemeral loopback port. No user credentials,
 // delivery settings or working data are inherited from an existing installation.
 async function planner(t, seed) {
-  const directory = mkdtempSync(join(tmpdir(), 'daymark-test-'));
+  const directory = mkdtempSync(join(tmpdir(), 'adhdone-test-'));
   const password = randomBytes(32).toString('hex');
   let child, closed, origin;
 
@@ -36,20 +37,21 @@ async function planner(t, seed) {
   t.after(async () => {
     await stop();
     for (const suffix of ['', '-wal', '-shm']) {
-      rmSync(join(directory, 'daymark.sqlite' + suffix), { force: true });
+      rmSync(join(directory, 'adhdone.sqlite' + suffix), { force: true });
     }
     rmSync(join(directory,'backups'),{force:true,recursive:true});
     rmdirSync(directory);
   });
 
-  async function restart(topic = '') {
+  async function restart(topic = '', legacy = false) {
     await stop();
+    if (legacy) renameSync(join(directory,'adhdone.sqlite'),join(directory,previousKey.split('_')[0].toLowerCase()+'.sqlite'));
     // A restart can test new container settings, but the child must never
     // deliver a notification, even if a regression queues one immediately.
     const offline = 'data:text/javascript,' + encodeURIComponent('globalThis.fetch = () => process.exit(91)');
     child = spawn(process.execPath, ['--import', offline, script], {
       windowsHide: true, cwd: directory, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { HOST: '127.0.0.1', PORT: '0', DATA_DIR: directory, DAYMARK_PASSWORD: password, NTFY_TOPIC: topic },
+      env: { HOST: '127.0.0.1', PORT: '0', DATA_DIR: directory, [legacy?previousKey:'ADHDONE_PASSWORD']: password, NTFY_TOPIC: topic },
     });
     closed = new Promise(resolve => child.once('close', resolve));
     let errors = '';
@@ -77,7 +79,7 @@ async function planner(t, seed) {
     const res = await fetch(origin + path, {
       method: post ? 'POST' : 'GET',
       headers: {
-        ...(post && { 'content-type': 'application/json', 'x-daymark': '1' }),
+        ...(post && { 'content-type': 'application/json', 'x-adhdone': '1' }),
         ...(cookie && { cookie }), ...headers,
       },
       body: typeof body === 'string' ? body : JSON.stringify(body),
@@ -94,7 +96,7 @@ async function planner(t, seed) {
   async function login() {
     const { data, headers } = await request('/api/login', { body: { password } });
     const setCookie = headers.get('set-cookie');
-    assert.match(setCookie, /^daymark=[a-f0-9]{64};/);
+    assert.match(setCookie, /^adhdone=[a-f0-9]{64};/);
     assert.match(setCookie, /HttpOnly/i);
     assert.match(setCookie, /SameSite=Strict/i);
     return { cookie: setCookie.split(';')[0], state: data };
@@ -111,11 +113,11 @@ async function planner(t, seed) {
   }
 
   if (seed) {
-    const db = new DatabaseSync(join(directory, 'daymark.sqlite'));
+    const db = new DatabaseSync(join(directory, 'adhdone.sqlite'));
     try { seed(db); } finally { db.close(); }
   }
   await restart();
-  return { request, login, change, restart, database:join(directory, 'daymark.sqlite') };
+  return { request, login, change, restart, database:join(directory, 'adhdone.sqlite') };
 }
 
 test('changing just pay dates preserves the rota, profile and dates through a restart', async t => {
@@ -439,7 +441,7 @@ test('planner data and downloads require an active session and logout revokes it
   assert.equal(state.push, false);
   assert.deepEqual((await request('/api/state', { cookie })).data, state);
   const logout = await request('/api/logout', { cookie, body: {} });
-  assert.match(logout.headers.get('set-cookie'), /^daymark=; Max-Age=0/);
+  assert.match(logout.headers.get('set-cookie'), /^adhdone=; Max-Age=0/);
   await request('/api/state', { cookie, status: 401 });
   await request('/api/shifts.csv', { cookie, status: 401 });
 });
@@ -518,7 +520,7 @@ test('invalid requests and stale edits leave saved changes intact', async t => {
   const second = await login();
   const { cookie } = first;
   const save = { type: 'save', collection: 'shifts', data: shift };
-  for (const headers of [{ 'x-daymark': '' }, { 'content-type': 'text/plain' }, { 'sec-fetch-site': 'cross-site' }]) {
+  for (const headers of [{ 'x-adhdone': '' }, { 'content-type': 'text/plain' }, { 'sec-fetch-site': 'cross-site' }]) {
     await request('/api/change', { cookie, headers, body: { ...save, revision: 0 }, status: 403 });
   }
   await request('/api/change', { cookie, body: '{', status: 400 });
@@ -602,7 +604,7 @@ test('daily and manual backups are private, restore all planner sections and kee
   await change(session,{type:'settings',data:{...session.state.settings,rateCents:1500}});
   const {name}=(await request('/api/backup',{cookie,body:{}})).data;
   await request('/api/backups/'+name,{status:401});
-  await request('/api/backups/daymark.sqlite',{cookie,status:400});
+  await request('/api/backups/adhdone.sqlite',{cookie,status:400});
   const download=await request('/api/backups/'+name,{cookie});
   assert.match(download.data,/^SQLite format 3/);
   const saved=session.state.revision;
@@ -611,7 +613,7 @@ test('daily and manual backups are private, restore all planner sections and kee
   const restore=(body,status=200)=>request('/api/restore',{cookie,body,status});
   await restore({name,revision},400);
   await restore({name,revision:saved,confirm:true},409);
-  await restore({name:'../daymark.sqlite',revision,confirm:true},400);
+  await restore({name:'../adhdone.sqlite',revision,confirm:true},400);
   const {data}=await restore({name,revision,confirm:true});
   assert.equal(data.revision,revision+1);
   assert.equal(data.settings.focus.tasks[0].title,'Buy tea');
@@ -642,5 +644,56 @@ test('standalone phone shell links only bundled assets',async t=>{
   assert.equal(manifest.display,'standalone');
   assert.equal(manifest.start_url,'./');
   assert.match((await request('/apple-touch-icon.png')).headers.get('content-type'),/^image\/png/);
-  for(const path of ['budget.mjs','finance-ui.mjs','focus.mjs','focus-ui.mjs','repeats.mjs','rota.mjs','tools.mjs','focus.css','finance.css','rota.css','tools.css'])await request('/'+path);
+  for(const path of ['budget.mjs','finance-ui.mjs','focus.mjs','focus-ui.mjs','repeats.mjs','rota.mjs','tools.mjs','focus.css','finance.css','rota.css','tools.css','expense.mjs','expense-ui.mjs','expense.css','limits-ui.mjs'])await request('/'+path);
+});
+
+test('upgrading the previous volume and password keeps an existing budget, including after a second restart',async t=>{
+  const {login,change,restart,database}=await planner(t);
+  const session=await login();
+  await change(session,{type:'expense',action:'save',data:{...expense,category:'Transport'}});
+  await change(session,{type:'focus',action:'task',data:{title:'Pick up parcel'}});
+  await change(session,{type:'finance',action:'pot',data:{title:'Trip',openingCents:4200,goalCents:8000}});
+  await restart('',true);
+  const upgraded=await login();
+  assert.ok(existsSync(database));
+  assert.deepEqual(upgraded.state,session.state);
+  await change(upgraded,{type:'settings',section:'profile',data:{name:'Casey',zone:'Etc/GMT'}});
+  await change(upgraded,{type:'settings',section:'shifts',data:{rateCents:1500,contractMinutes:0,breakAfterMinutes:300}});
+  await change(upgraded,{type:'settings',section:'pay',data:{cycle:'payday',cutoffDay:25,payDay:31}});
+  await change(upgraded,{type:'settings',section:'leave',data:{leaveDays:25}});
+  await restart();
+  const restored=(await login()).state;
+  assert.deepEqual(restored.expenses,session.state.expenses);
+  assert.equal(restored.settings.focus.tasks[0].title,'Pick up parcel');
+  assert.equal(restored.settings.finance.pots[0].openingCents,4200);
+  for(const [k,v] of Object.entries({name:'Casey',rateCents:1500,contractMinutes:0,payDay:31,leaveDays:25})){
+    assert.equal(restored.settings[k],v);
+  }
+});
+
+test('conversion, undo and variable bill amounts persist atomically',async t=>{
+  const {login,change,restart}=await planner(t);
+  const session=await login();
+  const data={title:'Energy',amount:6500,date:'2026-12-05',category:'Utilities'};
+  await change(session,{type:'expense',action:'save',data});
+  const original=session.state.expenses[0];
+  const convert={type:'expense',action:'save',id:original.id,data:{...data,bill:true,frequency:'monthly',variable:true,directDebit:true}};
+  await change(session,convert);
+  assert.equal(session.state.expenses.length,0);
+  const undo=session.state.settings.expenseUndo.id;
+  await change(session,{type:'expense',action:'undo',id:undo});
+  assert.deepEqual(session.state.expenses,[original]);
+  assert.equal(session.state.bills.length,0);
+  await change(session,convert);
+  const bill=session.state.bills[0];
+  await change(session,{type:'bill',action:'amount',id:bill.id,date:data.date,data:{amount:5234}});
+  await restart();
+  const {state}=await login();
+  const [payment]=billsBetween(state,data.date,data.date);
+  assert.equal(payment.amount,5234);
+  assert.equal(payment.estimated,false);
+  assert.equal(payment.status,'paid');
+  assert.equal(payment.category,'Utilities');
+  assert.equal(state.expenses.length,0);
+  assert.equal(state.settings.expenseUndo,undefined);
 });

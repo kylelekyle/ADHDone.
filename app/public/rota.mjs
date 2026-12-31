@@ -45,6 +45,25 @@ export function automaticAlert(shift, source, settings, now = Date.now()) {
   return {alertMinutes, sms:!!sms};
 }
 
+// Rebuild from saved entries, dropping any additions that exist only in the
+// draft. Never collapse a split shift into a single removal.
+export function clearedWeekDraft(state, first, draft = {}) {
+  const entries = {}, skipped = [];
+  const off = new Set(state.settings.offDates);
+  let count = 0;
+  for (let i=0; i<7; i++) {
+    const date=addDays(first,i);
+    const rows=state.shifts.filter(row=>row.date===date);
+    if (rows.length>1) {
+      skipped.push(date);
+      continue;
+    }
+    if (draft[date] ? draft[date].off !== false : rows.length || off.has(date)) count++;
+    if (rows.length || off.has(date)) entries[date]={date,id:rows[0]?.id,off:false};
+  }
+  return {entries,skipped,count};
+}
+
 // Copy only into unoccupied days. The week editor has one slot per day, so
 // flag split shifts rather than silently picking one or collapsing their pay.
 export function previousWeekDraft(state, first, changes = {}, now = Date.now()) {

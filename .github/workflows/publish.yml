@@ -1,4 +1,4 @@
-name: Test and publish ADHDone
+name: Test and publish ADHDone.
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           docker build --pull -t adhdone:check .
           id=$(docker run -d --init --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --volume /home/node \
-            --env DAYMARK_PASSWORD="$(openssl rand -hex 32)" \
+            --env ADHDONE_PASSWORD="$(openssl rand -hex 32)" \
             --health-interval=1s adhdone:check)
           trap 'docker rm -fv "$id" >/dev/null' EXIT
           for attempt in {1..30}; do

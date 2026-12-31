@@ -27,8 +27,8 @@ test('calendar captures real overnight hours when clocks go back and skips compl
   assert.ok(ics.endsWith('\r\nEND:VCALENDAR\r\n'));
   assert.equal(ics.match(/BEGIN:VEVENT/g).length, 2);
   assert.equal(ics.match(/END:VEVENT/g).length, 2);
-  assert.ok(ics.includes('UID:shift-' + shift.id + '@daymark.local'));
-  assert.ok(ics.includes('UID:reminder-' + reminder.id + '@daymark.local'));
+  assert.ok(ics.includes('UID:shift-' + shift.id + '@adhdone.local'));
+  assert.ok(ics.includes('UID:reminder-' + reminder.id + '@adhdone.local'));
   assert.equal(ics.match(/DTSTAMP:20261020T124523Z/g).length, 2);
   assert.ok(ics.includes('DTSTART:20261024T200000Z\r\nDTEND:20261025T060000Z\r\nSUMMARY:Night shift'));
   assert.ok(ics.includes('DTSTART:20261023T235500Z\r\nDTEND:20261024T001000Z\r\nSUMMARY:Check rota'));

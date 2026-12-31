@@ -1,5 +1,6 @@
 import { addDays, calculateShift, suggestedBreak, wallTime, dateInZone, timeInZone } from './pay.mjs';
 import { changeBill, billsBetween } from './bills.mjs';
+import { changeExpense } from './expense.mjs';
 import { changeFinance, expenseCategories } from './budget.mjs';
 import { changeFocus } from './focus.mjs';
 import { repeatDate, saveRepeating, snoozeUntil } from './repeats.mjs';
@@ -355,6 +356,10 @@ function saveWeek(state, data, makeId, now) {
 }
 
 export function changeState(state, command, makeId, now = Date.now()) {
+  if (state.settings.expenseUndo && !(command.type==='expense' && command.action==='undo')) {
+    const {expenseUndo,...settings}=state.settings;
+    state={...state,settings};
+  }
   const repeat=command.type==='save' && command.collection==='reminders' && command.data?.forever===true;
   let next = applyChange(state, repeat?{...command,data:{...command.data,copies:1}}:command, makeId, now);
   if (repeat) next=saveRepeating(state,next,command,makeId,now);
@@ -362,8 +367,10 @@ export function changeState(state, command, makeId, now = Date.now()) {
 }
 
 function applyChange(state, command, makeId, now) {
-  const {type, collection, data:d, id} = command;
+  const {type, collection, id} = command;
+  const d = type==='settings' && command.section ? {...state.settings,...command.data} : command.data;
   if (type==='focus') return changeFocus(state,command,makeId,now);
+  if (type==='expense') return changeExpense(state,command,makeId,now);
   if (type==='finance') return changeFinance(state,command,makeId,now);
   // The server stores a single undo in the profile. An intervening planner
   // edit can remove a linked shift or change its alarm, so discard it first.
@@ -388,7 +395,8 @@ function applyChange(state, command, makeId, now) {
       cycle:oneOf(d.cycle,Object.keys(cycles)), anchor:day(d.anchor),
       ni:oneOf(d.ni,niCategories.map(entry => entry[0])),
       rateCents:num(d.rateCents,0,10000000,'hourly rate'),
-      breakMinutes:num(d.breakMinutes,0,1439,'unpaid break'), configured:true,
+      breakMinutes:num(d.breakMinutes,0,1439,'unpaid break'),
+      configured:settings.configured || !command.section || ['shifts','pay'].includes(command.section),
       breakAfterMinutes:num(d.breakAfterMinutes??settings.breakAfterMinutes,0,1440,'break threshold'),
       cycleDays:num(d.cycleDays??settings.cycleDays,1,366,'length of the pay cycle'),
       monthStart:num(d.monthStart??settings.monthStart,1,31,'monthly start day'),

@@ -1,6 +1,7 @@
 import { addDays, dateInZone } from './pay.mjs';
 
 export const billFrequencies = {
+  once:'Once',
   weekly:'Weekly', fortnightly:'Every 2 weeks', fourweekly:'Every 4 weeks',
   monthly:'Monthly', quarterly:'Every 3 months', yearly:'Yearly',
 };
@@ -30,6 +31,7 @@ const dayOfMonth = date => Number(date.slice(8));
 // Calculate from the original day each time. A 31st clipped to February
 // returns to the 31st in March, even if the user changed the price in February.
 function atIndex(bill, index) {
+  if (bill.frequency === 'once') return index === 0 ? bill.date : '2100-01-01';
   const days = daySteps[bill.frequency];
   if (days) return addDays(bill.date, index * days);
   const month = monthIndex(bill.date) + index * monthSteps[bill.frequency];
@@ -41,6 +43,7 @@ function atIndex(bill, index) {
 // Jump straight to the requested month or week, regardless of the age of the bill.
 function firstIndex(bill, date) {
   if (date <= bill.date) return 0;
+  if (bill.frequency === 'once') return 1;
   const days = daySteps[bill.frequency];
   if (days) return Math.ceil((Date.parse(date) - Date.parse(bill.date)) / (days * 86_400_000));
   const index = Math.floor((monthIndex(date) - monthIndex(bill.date)) / monthSteps[bill.frequency]);
@@ -67,6 +70,7 @@ function occurrence(bill, date, event, today) {
   const autoPaid = directDebit === 1 && date <= today && status === 'due';
   return {
     billId:bill.id, title:bill.title, date, frequency:bill.frequency, phone:bill.phone,
+    category:bill.category ?? 'Other', variable:bill.variable ?? 0, estimated:!!bill.variable && event?.amount == null,
     amount:event?.amount ?? bill.amount, directDebit, autoPaid,
     status:autoPaid ? 'paid' : status === 'unpaid' ? 'due' : status,
   };
@@ -118,13 +122,16 @@ export function firstUnpaidBill(state, now = Date.now()) {
 }
 
 function schedule(data, id, push, previous, selected) {
-  const {title, frequency, phone = false, monthEnd = false, until = null, directDebit = previous?.directDebit ?? 0} = data;
+  const {title, frequency, phone = false, monthEnd = false, directDebit = previous?.directDebit ?? 0,
+    variable = previous?.variable ?? 0, category = previous?.category ?? 'Other'} = data;
   check(typeof title === 'string' && title.trim() && title.trim().length <= 80 && !/[\x00-\x1f]/.test(title),
     'Enter a bill name of up to 80 characters on one line.');
   check(typeof frequency === 'string' && Object.hasOwn(billFrequencies, frequency), 'Choose a repeat frequency.');
-  check([phone, monthEnd, directDebit].every(flag => [true,false,1,0].includes(flag)), 'Check the bill options.');
+  check([phone, monthEnd, directDebit, variable].every(flag => [true,false,1,0].includes(flag)), 'Check the bill options.');
+  check(typeof category==='string' && category.length<=48 && /^[a-zA-Z ]+$/.test(category),'Choose a category.');
   check(directDebit || !phone || push || previous?.phone, 'Connect your phone first, or turn off the phone alert.');
   const date = validDate(data.date);
+  const until = frequency==='once' ? date : data.until ?? null;
   if (until !== null) check(validDate(until) >= date, 'Choose an end date on or after the first payment.');
   if (monthEnd) {
     check(['monthly','quarterly'].includes(frequency) && dayOfMonth(addDays(date, 1)) === 1,
@@ -133,6 +140,7 @@ function schedule(data, id, push, previous, selected) {
   const keepDay = previous && selected === date && previous.frequency === frequency && !previous.monthEnd;
   const anchorDay = keepDay ? previous.anchorDay : dayOfMonth(date);
   return {id, title:title.trim(), amount:validAmount(data.amount), date, frequency, until,
+    variable:Number(variable), category,
     phone:directDebit ? 0 : Number(phone), monthEnd:Number(monthEnd), anchorDay, directDebit:Number(directDebit)};
 }
 
@@ -148,7 +156,7 @@ function changeOccurrence(state, {action, id, date, data}, makeId, bill, now) {
     if (status === 'auto') status = 'due';
     else if (status === 'due' && bill.directDebit && date <= localDay(state, now)) status = 'unpaid';
   } else {
-    check(status !== 'paid', 'Mark this payment unpaid before changing its amount.');
+    check(status !== 'paid' || bill.variable, 'Mark this payment unpaid before changing its amount.');
     amount = data.amount === null ? null : validAmount(data.amount);
   }
   const billEvents = events.filter(e => e !== previous);
@@ -190,5 +198,14 @@ export function changeBill(state, command, makeId, now = Date.now()) {
     else if (event.date < date) billEvents.push({...event, billId:history.id});
     else if (next && nextBillDate(next, event.date) === event.date) billEvents.push(event);
   }
-  return {...state, bills:remaining, billEvents};
+  const result={...state, bills:remaining, billEvents};
+  // An edit can split a tracked subscription into two non-overlapping schedules.
+  // Keep one subscription, with the prior IDs for historical cost breakdowns.
+  const finance=state.settings?.finance;
+  if (next && history && finance?.subscriptions?.some(t=>t.billId===id || t.history?.includes(id))) {
+    const subscriptions=finance.subscriptions.map(t=>t.billId===id || t.history?.includes(id)
+      ? {...t, history:[...(t.history??[]),history.id]} : t);
+    result.settings={...state.settings,finance:{...finance,subscriptions}};
+  }
+  return result;
 }

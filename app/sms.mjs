@@ -1,5 +1,6 @@
 // Outbound-only alerts. No reminder content or planner URL goes to the provider.
 import { billsBetween } from './public/bills.mjs';
+import { previousKey } from './upgrade.mjs';
 import { dateInZone, timeInZone } from './public/pay.mjs';
 
 const MAX_AGE_MS = 60 * 60 * 1000;
@@ -12,7 +13,7 @@ const CONNECT_ERRORS = new Set([
 export function smsConfigured(env = process.env) {
   const topic=env.NTFY_TOPIC;
   return typeof topic==='string' && /^[a-zA-Z0-9_-]{32,64}$/.test(topic) &&
-    topic!==env.DAYMARK_PASSWORD && new Set(topic).size>=8;
+    topic!==env.ADHDONE_PASSWORD && topic!==env[previousKey] && new Set(topic).size>=8;
 }
 
 export async function testNotification(env=process.env, fetchImpl=fetch) {

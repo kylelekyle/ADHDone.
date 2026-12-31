@@ -29,7 +29,7 @@ export function createTools(ctx) {
       data.push({title,detail:group+(detail?' · '+detail:''),action,match:[group,title,detail,keywords].join(' ').toLowerCase()});
     }
     for(const [title,action,detail] of [['Weekly review','tools:review','Next seven days'],['Focus','nav:focus','Brain dump, routines and timer'],
-      ['Money','nav:money','Budget, pay, bills, subscriptions and savings'],['Rota','nav:shifts','Shifts and leave'],['Reminders','nav:reminders','Things to remember'],
+      ['Budget','nav:money','Money, pay, bills, subscriptions and savings'],['Rota','nav:shifts','Shifts and leave'],['Reminders','nav:reminders','Things to remember'],
       ['Calendar','nav:calendar','Dates'],['Settings','nav:settings','Pay cycle, appearance, phone and backups']]) add('Open',title,detail,action);
     const f=focusData(state.settings);
     for(const t of f.tasks)add('Task',t.title,t.done?'Completed':'Brain dump','focus:task:'+t.id);

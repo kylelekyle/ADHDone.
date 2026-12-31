@@ -6,9 +6,15 @@ export function createFocus(ctx) {
   const board = () => focusBoard(getState().settings, nowDay());
   const data = () => focusData(getState().settings);
   const button = (key, label, cls='btn quiet', title) => click('focus:' + key, label, cls, title);
-  const capture = () => button('add', ico('plus',16) + 'Brain dump', 'link');
   const quiet = () => button('one', 'I’m overwhelmed', 'btn quiet');
-  let solo = false, soloId, lastRunning;
+  let solo = false, soloId, lastRunning, soloTimer = false, tab = 'tasks', draft = '', jumping = false;
+  function reset() {
+    if (jumping) return;
+    solo = soloTimer = false;
+    soloId = undefined;
+    tab = 'tasks';
+    draft = '';
+  }
 
   const timerText = ms => {
     const seconds = Math.ceil(ms / 1000);
@@ -78,12 +84,14 @@ export function createFocus(ctx) {
     return `<section class="card focus-today">
       <div class="focus-top">
         ${click('nav:focus',ico('list',18) + 'Today’s three ' + ico('arrow',16),'link focus-jump','Open Focus')}
-        <div class="actions"><span data-clock-link>${timerLink(focusClock(timer))}</span>${capture()}${quiet()}</div>
+        ${quiet()}
       </div>
       ${picked.length ? `<div class="focus-picks">${picked.map(task => `<div class="row${task.done?' complete':''}">
         ${checkTask(task)}${taskTitle(task)}</div>`).join('')}</div>` :
         revisit ? `<div class="focus-revisit"><span>Worth another look?</span>${taskTitle(revisit)}
-          ${button('pick:' + revisit.id,'Today','btn mini')}${button('later:' + revisit.id,'Ask in a week','link')}</div>` : ''}
+          ${button('pick:' + revisit.id,'Today','btn mini')}${button('later:' + revisit.id,'Ask in a week','link')}</div>` :
+          button('addToday',ico('plus',15)+'Add a task','link')}
+      <span data-clock-link>${timerLink(focusClock(timer))}</span>
     </section>`;
   }
   function taskRow(task, picked=false, full=false) {
@@ -105,12 +113,12 @@ export function createFocus(ctx) {
     return rows(tasks.slice(0,5)) + (tasks.length > 5 ? `<details class="focus-fold" id="${id}">
       <summary>Show ${tasks.length - 5} more</summary>${rows(tasks.slice(5))}</details>` : '');
   }
-  function tasksCard({inbox, completed, picked, revisit}, draft) {
+  function tasksCard({inbox, completed, picked, revisit}) {
     const full = picked.length === 3;
     const others = inbox.filter(task => task !== revisit);
     return `<section class="card focus-tasks">
       <div class="cardtop"><h2>Brain dump</h2></div>
-      ${captureForm(draft)}
+      ${inbox.length ? '' : '<p class="subtle">New tasks will appear here.</p>'}
       ${revisit ? `<div class="focus-revisit">
         <div class="focus-top"><strong>Worth another look?</strong>${button('later:' + revisit.id,'Ask in a week','link')}</div>
         ${taskRow(revisit,false,full)}</div>` : ''}
@@ -141,48 +149,56 @@ export function createFocus(ctx) {
   function openTasks({picked,inbox}) {
     return [...picked.filter(task => !task.done), ...inbox];
   }
-  function oneThing(view,draft) {
+  function oneThing(view, value) {
     const open = openTasks(view);
     const task = [...view.picked,...view.inbox,...view.completed].find(row => row.id === soloId) ?? open[0];
     soloId = task?.id;
-    return `<section class="focus-solo stack">
-      <div class="card">
+    const clock = focusClock(view.timer);
+    return `<section class="focus-solo">
+      ${button('back',ico('left',16) + 'Back to Focus','link solo-back')}
+      <div class="solo-task">
         <div class="eyebrow">${task?.done ? 'You did it' : 'Just one thing'}</div>
         ${task ? `<h1 tabindex="-1">${esc(task.title)}</h1>
           <div class="actions">
             ${button('done:' + task.id, task.done ? 'Undo' : ico('check',17) + 'Done', task.done ? 'btn outline' : 'btn primary')}
-            ${open.some(row => row !== task) ? button('another', task.done ? 'Next task' : 'Something else', task.done ? 'btn primary' : 'btn quiet') : ''}
-          </div>` : `<h1 tabindex="-1">What’s one thing you could start?</h1>${captureForm(draft,true)}`}
+            ${open.some(row => row !== task) ? button('another', task.done ? 'Next task' : 'Something else', task.done ? 'btn primary' : 'btn plain') : ''}
+          </div>` : `<h1 tabindex="-1">What’s one thing you could start?</h1>${captureForm(value,true)}`}
+        ${task ? `<details class="solo-timer" id="solo-timer" ${soloTimer?'open':''}>
+          <summary>${ico('clock',16)} Timer</summary>
+          <div data-timer="${clock.status}">${timerContent(clock)}</div>
+        </details>` : ''}
       </div>
-      ${view.timer ? timer(view.timer) : '<div>' + button('start', ico('clock',17) + 'Start 25 min focus','btn quiet') + '</div>'}
-      <div>${button('back',ico('left',16) + 'Back to Focus','link')}</div>
     </section>`;
   }
   function page() {
     const view = board();
-    const draft = root.querySelector('#brain-dump input')?.value ?? '';
-    if (solo) return oneThing(view, draft);
+    if (solo) {
+      soloTimer = root.querySelector('.solo-timer')?.open ?? false;
+      return oneThing(view, root.querySelector('.focus-solo input')?.value ?? '');
+    }
+    draft = root.querySelector('.focus-page #brain-dump input')?.value ?? draft;
     const {picked} = view;
-    return `<div class="columns focus-page">
-      <div class="stack">
+    const choices = [['tasks','Tasks'],['timer','Timer'],['routines','Routines']];
+    const tabs = `<div class="tabs focus-tabs" role="group" aria-label="Focus views">${choices.map(([key,label])=>
+      `<button type="button" class="tab${key===tab?' selected':''}" aria-pressed="${key===tab}" data-act="focus:tab:${key}">${label}</button>`).join('')}</div>`;
+    const tasks = () => `${captureForm(draft)}
+      <div class="columns">
         <section class="card focus-three">
           <div class="cardtop wrap"><h2>Today’s three</h2>${quiet()}</div>
-          ${picked.length < 3 ? '<p class="subtle">Choose up to three tasks from your brain dump.</p>' :
-            '<p class="subtle">Remove a task from today to make room for another.</p>'}
+          ${picked.length ? '' : '<p class="subtle">Choose up to three tasks from your brain dump.</p>'}
           ${picked.map(task => taskRow(task,true)).join('')}
         </section>
-        ${tasksCard(view,draft)}
-      </div>
-      <div class="stack">${timer(view.timer)}${routinesCard(view.routines)}</div>
-    </div>`;
+        ${tasksCard(view)}
+      </div>`;
+    return `<div class="focus-page">${tabs}${tab==='tasks'?tasks():tab==='timer'?timer(view.timer):routinesCard(view.routines)}</div>`;
   }
 
-  function editor(kind, id) {
+  function editor(kind, id, chooseToday=false) {
     const routine = kind === 'routine';
     const record = id ? (routine ? data().routines : data().tasks).find(row => row.id === id) : null;
     if (id && !record) return toast('This item no longer exists.');
     const title = routine ? (id ? 'Edit routine' : 'Add routine') : (id ? 'Edit task' : 'Brain dump');
-    const pinned = record?.pinned === nowDay();
+    const pinned = chooseToday || record?.pinned === nowDay();
     const slot = pinned || (!record?.done && board().picked.length < 3);
     show(`<form data-focus="${kind}" data-id="${esc(id)}">
       ${dialogHead(title)}
@@ -220,14 +236,23 @@ export function createFocus(ctx) {
     await change({type:'focus',action:kind,id,data:patch}, kind === 'routine' ? 'Routine saved' : id ? 'Task saved' : 'Task added');
   }
   async function action(key,id,extra) {
-    if (key === 'task' || key === 'add') return editor('task',id);
+    if (key === 'tab') {
+      tab = id;
+      shell();
+      root.querySelector('.focus-tabs .selected')?.focus({preventScroll:true});
+      return;
+    }
+    if (key === 'task' || key === 'add' || key === 'addToday') return editor('task',id,key==='addToday');
     if (key === 'editRoutine') return editor('routine',id);
     if (key === 'askRoutine' || key === 'askTask') return confirmRemoval(key,id);
     if (key === 'one' || key === 'back' || key === 'routine' || key === 'clock') {
       if (pop.open) pop.close();
+      if (!solo) draft = root.querySelector('.focus-page #brain-dump input')?.value ?? draft;
       solo = key === 'one';
       soloId = null;
-      go('focus');
+      tab = key === 'routine' ? 'routines' : key === 'clock' ? 'timer' : 'tasks';
+      jumping = true;
+      try { go('focus'); } finally { jumping = false; }
       const target = document.getElementById(key === 'routine' ? 'checklist-' + id : 'focus-timer');
       if (key === 'routine' && target) target.open = true;
       if (key === 'routine' || key === 'clock') target?.scrollIntoView({block:'center'});
@@ -254,5 +279,5 @@ export function createFocus(ctx) {
       checklist?.querySelectorAll('.focus-step')[Number(extra)]?.focus({preventScroll:true});
     }
   }
-  return {today,page,action,submit,tick};
+  return {today,page,action,submit,tick,reset};
 }
